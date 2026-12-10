@@ -8,7 +8,9 @@ import android.bluetooth.BluetoothHidDevice;
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -22,6 +24,7 @@ import android.graphics.Shader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.SparseArray;
@@ -45,6 +48,7 @@ import java.util.concurrent.Executor;
  */
 public class MouseView extends View {
     static final int REQ_BT_CONNECT = 42;
+    static final int REQ_BT_DISCOVERABLE = 43;
 
     // Palette v0.3 (graphite instrument)
     private static final int COL_BG_OUT = Color.BLACK;
@@ -111,7 +115,11 @@ public class MouseView extends View {
     private final RectF panelRect = new RectF(), panelHidBtn = new RectF(), panelCloseBtn = new RectF();
     private String hidStatus = "未実行";
     private BluetoothHidDevice hidDevice;
+    private BluetoothDevice hidHost;
     private boolean hidRegistered = false;
+    private boolean hidRegistrationPending;
+    private boolean shuttingDown;
+    private long discoverableUntilMs;
 
     private final Runnable loop = new Runnable() {
         @Override public void run() {
@@ -138,8 +146,14 @@ public class MouseView extends View {
     }
 
     void shutdown() {
+        shuttingDown = true;
         handler.removeCallbacks(loop);
         unregisterHid();
+        if (hidDevice != null) {
+            BluetoothManager manager = getContext().getSystemService(BluetoothManager.class);
+            manager.getAdapter().closeProfileProxy(BluetoothProfile.HID_DEVICE, hidDevice);
+            hidDevice = null;
+        }
     }
 
     private void buzz(long ms) {
@@ -249,6 +263,7 @@ public class MouseView extends View {
             case 2: moveCursor(0, stepPx()); break;
             default: moveCursor(-stepPx(), 0); break;
         }
+        sendHidStep(sector);
         lastEvent = "十字ステップ " + "▲▶▼◀".charAt(sector);
     }
 
@@ -523,7 +538,7 @@ public class MouseView extends View {
         c.drawText("テストパネル", cx, panelRect.top + R * 0.13f, p);
         p.setFakeBoldText(false); p.setTextSize(R * 0.058f); p.setColor(COL_MUTED);
         c.drawText("端末API: " + Build.VERSION.SDK_INT + " / Proto 0.3", cx, panelRect.top + R * 0.24f, p);
-        c.drawText("HID登録テスト（PC向け）", cx, panelRect.top + R * 0.36f, p);
+        c.drawText("Bluetooth HID（PC向け）", cx, panelRect.top + R * 0.36f, p);
         p.setColor(COL_CYAN); p.setTextSize(R * 0.062f);
         String s = hidStatus;
         if (s.length() > 18) {
@@ -540,7 +555,8 @@ public class MouseView extends View {
         c.drawRoundRect(panelHidBtn, R * 0.05f, R * 0.05f, p);
         c.drawRoundRect(panelCloseBtn, R * 0.05f, R * 0.05f, p);
         p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setTextSize(R * 0.06f);
-        c.drawText(hidRegistered ? "HID解除" : "HIDテスト", panelHidBtn.centerX(), panelHidBtn.centerY() + R * 0.02f, p);
+        String hidLabel = hidHost == null ? "PCとペアリング" : "HID解除";
+        c.drawText(hidLabel, panelHidBtn.centerX(), panelHidBtn.centerY() + R * 0.02f, p);
         c.drawText("閉じる", panelCloseBtn.centerX(), panelCloseBtn.centerY() + R * 0.02f, p);
     }
 
@@ -654,27 +670,35 @@ public class MouseView extends View {
         }
     }
 
-    // ---------- HID registration test ----------
+    // ---------- Bluetooth HID pairing ----------
     private void onHidButton() {
-        if (hidRegistered) { unregisterHid(); hidStatus = "解除した"; return; }
+        if (hidRegistrationPending) return;
+        if (hidHost != null) { unregisterHid(); hidStatus = "HIDを解除しました"; return; }
         if (Build.VERSION.SDK_INT >= 31) {
             Context ctx = getContext();
-            if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                    || ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED) {
                 hidStatus = "Bluetooth権限を許可してね";
-                ((Activity) ctx).requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, REQ_BT_CONNECT);
+                ((Activity) ctx).requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT,
+                        Manifest.permission.BLUETOOTH_ADVERTISE}, REQ_BT_CONNECT);
                 return;
             }
         }
-        startHidRegister();
+        if (hidRegistered) requestDiscoverable();
+        else startHidRegister();
     }
 
     void onBluetoothPermissionResult(boolean granted) {
-        if (granted) { hidStatus = "権限OK、登録中…"; startHidRegister(); }
+        if (granted) onHidButton();
         else hidStatus = "権限がなくて未実行";
         invalidate();
     }
 
     private void startHidRegister() {
+        if (hidDevice != null) {
+            doRegisterApp();
+            return;
+        }
         try {
             BluetoothManager bm = (BluetoothManager) getContext().getSystemService(Context.BLUETOOTH_SERVICE);
             if (bm == null) { hidStatus = "Bluetooth管理なし"; return; }
@@ -682,17 +706,26 @@ public class MouseView extends View {
             if (adapter == null) { hidStatus = "Bluetoothアダプタなし"; return; }
             if (!adapter.isEnabled()) { hidStatus = "BluetoothがOFF"; return; }
             hidStatus = "HIDサービス接続中…";
-            boolean ok = adapter.getProfileProxy(getContext(), new BluetoothProfile.ServiceListener() {
+            hidRegistrationPending = adapter.getProfileProxy(getContext(), new BluetoothProfile.ServiceListener() {
                 @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
                     if (profile != BluetoothProfile.HID_DEVICE) return;
+                    if (shuttingDown) {
+                        adapter.closeProfileProxy(profile, proxy);
+                        return;
+                    }
                     hidDevice = (BluetoothHidDevice) proxy;
                     doRegisterApp();
                 }
                 @Override public void onServiceDisconnected(int profile) {
-                    if (profile == BluetoothProfile.HID_DEVICE) { hidDevice = null; hidRegistered = false; }
+                    if (profile != BluetoothProfile.HID_DEVICE || shuttingDown) return;
+                    hidRegistered = false;
+                    hidRegistrationPending = false;
+                    hidHost = null;
+                    hidStatus = "HIDサービス切断";
+                    invalidate();
                 }
             }, BluetoothProfile.HID_DEVICE);
-            if (!ok) hidStatus = "HIDサービス取得に失敗";
+            if (!hidRegistrationPending) hidStatus = "HIDサービス取得に失敗";
         } catch (Exception ex) {
             hidStatus = "例外: " + ex.getClass().getSimpleName();
         }
@@ -700,6 +733,18 @@ public class MouseView extends View {
     }
 
     private void doRegisterApp() {
+        hidRegistrationPending = false;
+        if (Build.VERSION.SDK_INT >= 31 && getContext().checkSelfPermission(
+                Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            hidStatus = "Bluetooth権限がありません";
+            invalidate();
+            return;
+        }
+        if (hidDevice == null) {
+            hidStatus = "HIDサービス未接続";
+            invalidate();
+            return;
+        }
         try {
             byte[] descriptor = new byte[]{
                     (byte) 0x05, (byte) 0x01, (byte) 0x09, (byte) 0x02, (byte) 0xA1, (byte) 0x01,
@@ -714,31 +759,107 @@ public class MouseView extends View {
                     (byte) 0xC0, (byte) 0xC0
             };
             BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
-                    "TicMouseProto", "UI prototype HID test", "Sei",
+                    "TicMouse", "Bluetooth HID Mouse", "Sei",
                     BluetoothHidDevice.SUBCLASS1_MOUSE, descriptor);
             Executor executor = getContext().getMainExecutor();
             BluetoothHidDevice.Callback callback = new BluetoothHidDevice.Callback() {
                 @Override public void onAppStatusChanged(BluetoothDevice device, boolean registered) {
+                    if (shuttingDown) return;
+                    hidRegistrationPending = false;
                     hidRegistered = registered;
-                    hidStatus = registered ? "登録成功！ OS4でもHID可" : "登録失敗／解除された";
+                    if (registered) {
+                        requestDiscoverable();
+                    } else {
+                        hidHost = null;
+                        hidStatus = "HID登録なし／解除済み";
+                    }
                     invalidate();
                 }
                 @Override public void onConnectionStateChanged(BluetoothDevice device, int state) {
+                    if (shuttingDown || !hidRegistered) return;
+                    if (state == BluetoothProfile.STATE_CONNECTED) {
+                        hidHost = device;
+                        hidStatus = "HID接続済み／外周で移動テスト";
+                    } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                        hidHost = null;
+                        hidStatus = "HID切断／再ペアリング可";
+                    } else if (state == BluetoothProfile.STATE_CONNECTING) {
+                        hidStatus = "PCとHID接続中…";
+                    }
                     invalidate();
                 }
             };
             boolean accepted = hidDevice.registerApp(sdp, null, null, executor, callback);
+            hidRegistrationPending = accepted;
             hidStatus = accepted ? "登録要求OK、結果待ち…" : "登録要求が拒否された";
+        } catch (SecurityException ex) {
+            hidRegistered = false;
+            hidStatus = "Bluetooth権限が取り消されました";
         } catch (Exception ex) {
             hidStatus = "登録例外: " + ex.getClass().getSimpleName();
         }
         invalidate();
     }
 
+    private void requestDiscoverable() {
+        if (hidHost != null) return;
+        Intent intent = new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120);
+        try {
+            if (SystemClock.elapsedRealtime() < discoverableUntilMs) {
+                hidStatus = "Windowsで時計を追加してください";
+            } else {
+                ((Activity) getContext()).startActivityForResult(intent, REQ_BT_DISCOVERABLE);
+                hidStatus = "時計で検出を許可してください";
+            }
+        } catch (ActivityNotFoundException ex) {
+            hidStatus = "HID登録済み／時計のBluetooth設定で検出を有効に";
+        } catch (SecurityException ex) {
+            hidStatus = "Bluetoothの検出権限がありません";
+        }
+        invalidate();
+    }
+
+    void onDiscoverableResult(int duration) {
+        discoverableUntilMs = duration > 0 ? SystemClock.elapsedRealtime() + duration * 1000L : 0;
+        if (duration > 0 && !hidRegistered && !hidRegistrationPending) {
+            startHidRegister();
+        } else if (hidRegistered && hidHost == null) {
+            hidStatus = duration > 0 ? "Windowsで時計を追加（" + duration + "秒）" : "時計の検出が許可されていません";
+            invalidate();
+        }
+    }
+
+    private void sendHidStep(int sector) {
+        if (hidDevice == null || hidHost == null) return;
+        byte step = (byte) Math.min(127, Math.round(stepPx()));
+        byte dx = sector == 1 ? step : sector == 3 ? (byte) -step : 0;
+        byte dy = sector == 2 ? step : sector == 0 ? (byte) -step : 0;
+        // This descriptor has no Report ID. The payload is buttons, X, Y and wheel.
+        try {
+            if (!hidDevice.sendReport(hidHost, 0, new byte[]{0, dx, dy, 0})) {
+                hidStatus = "HID移動レポート送信失敗";
+            }
+        } catch (SecurityException ex) {
+            hidHost = null;
+            hidStatus = "Bluetooth権限が取り消されました";
+        }
+    }
+
     private void unregisterHid() {
         try {
-            if (hidDevice != null && hidRegistered) hidDevice.unregisterApp();
-        } catch (Exception ignored) {}
-        hidRegistered = false;
+            if (Build.VERSION.SDK_INT >= 31 && getContext().checkSelfPermission(
+                    Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            if (hidDevice != null && (hidRegistered || hidRegistrationPending)) hidDevice.unregisterApp();
+        } catch (SecurityException ignored) {
+            // Permission can be revoked after checking, including while closing the Activity.
+        } catch (Exception ignored) {
+        } finally {
+            hidRegistered = false;
+            hidRegistrationPending = false;
+            hidHost = null;
+        }
     }
 }
