@@ -562,6 +562,8 @@ public class MouseView extends View {
 
     // ---------- touch ----------
     @Override public boolean onTouchEvent(MotionEvent e) {
+        // Wear OS のスワイプ横取り（端スワイプで閉じる）をタッチ側でも遮断する。
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
         int action = e.getActionMasked();
         int idx = e.getActionIndex();
         int pid = e.getPointerId(idx);
