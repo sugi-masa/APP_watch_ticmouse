@@ -109,6 +109,8 @@ public class MouseView extends View {
     private final SparseArray<Touch> touches = new SparseArray<>();
     private int leverPointerId = -1;
     private float leverDx = 0f, leverDy = 0f; // -1..1 relative to max offset
+    private final MouseView pointerHost;
+    private float remainderX, remainderY;
 
     // Test panel / HID
     private boolean panelOpen = false;
@@ -135,7 +137,12 @@ public class MouseView extends View {
     };
 
     public MouseView(Context ctx) {
+        this(ctx, null);
+    }
+
+    MouseView(Context ctx, MouseView pointerHost) {
         super(ctx);
+        this.pointerHost = pointerHost;
         vibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
     }
 
@@ -147,7 +154,29 @@ public class MouseView extends View {
 
     @Override protected void onDetachedFromWindow() {
         handler.removeCallbacks(loop);
+        clearTouches();
         super.onDetachedFromWindow();
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE) clearTouches();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) clearTouches();
+    }
+
+    private void clearTouches() {
+        touches.clear();
+        releaseLever();
+        invalidate();
+    }
+
+    private void releaseLever() {
+        leverPointerId = -1;
+        leverDx = leverDy = remainderX = remainderY = 0;
     }
 
     void shutdown() {
@@ -174,10 +203,15 @@ public class MouseView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         cx = w / 2f; cy = h / 2f;
         R = Math.min(w, h) / 2f * 0.985f;
+        if (pointerHost != null) R *= 0.96f / 0.65f;
         hubX = cx; hubY = cy;
         ringOuter = R * 0.65f;          // hub diameter = 65% of face diameter
         knobR = ringOuter * 0.43f;
         padIn = R * 0.365f; padOut = R * 0.58f;
+        if (R <= 0) return;
+        gradPad = new LinearGradient(0, cy - padOut, 0, cy + padOut,
+                Color.rgb(0x2B, 0x2E, 0x33), Color.rgb(0x1F, 0x21, 0x24), Shader.TileMode.CLAMP);
+        if (pointerHost != null) return;
         btnInner = R * 0.685f;          // visual inner edge of the arc sectors
         btnOuter = R * 0.90f;           // visual outer edge of the arc sectors
         gradFace = new RadialGradient(cx, cy - R * 0.1f, R * 1.05f,
@@ -188,8 +222,6 @@ public class MouseView extends View {
                 Color.rgb(0x2F, 0x3D, 0x4A), Color.rgb(0x23, 0x2C, 0x36), Shader.TileMode.CLAMP);
         gradSecB = new LinearGradient(0, cy - btnOuter, 0, cy + btnOuter,
                 Color.rgb(0x26, 0x29, 0x2D), Color.rgb(0x1B, 0x1E, 0x21), Shader.TileMode.CLAMP);
-        gradPad = new LinearGradient(0, cy - padOut, 0, cy + padOut,
-                Color.rgb(0x2B, 0x2E, 0x33), Color.rgb(0x1F, 0x21, 0x24), Shader.TileMode.CLAMP);
         if (!cursorInit) { curX = cx; curY = cy - R * 0.79f; cursorInit = true; }
         panelRect.set(cx - R * 0.80f, cy - R * 0.64f, cx + R * 0.80f, cy + R * 0.64f);
         panelHidBtn.set(panelRect.left + R * 0.07f, panelRect.bottom - R * 0.30f, cx - R * 0.03f, panelRect.bottom - R * 0.07f);
@@ -215,7 +247,9 @@ public class MouseView extends View {
                 float speed = (R * 2.2f) * mm * mm; // px per second, squared curve
                 float ux = leverDx / (mag == 0 ? 1 : mag), uy = leverDy / (mag == 0 ? 1 : mag);
                 float dt = 0.033f;
-                if (scrollMode) {
+                if (pointerHost != null) {
+                    movePresenterPointer(ux * speed * dt, uy * speed * dt);
+                } else if (scrollMode) {
                     scrollTotal += -uy * speed * dt / stepPx();
                     moveCursor(ux * speed * dt, 0);
                 } else {
@@ -247,6 +281,21 @@ public class MouseView extends View {
         }
     }
 
+    private void movePresenterPointer(float dx, float dy) {
+        if (!pointerHost.hasHidHost()) {
+            remainderX = remainderY = 0;
+            return;
+        }
+        // Preserve slow, sub-unit motion without rounding it away each frame.
+        remainderX += dx;
+        remainderY += dy;
+        int x = (int) remainderX;
+        int y = (int) remainderY;
+        remainderX -= x;
+        remainderY -= y;
+        pointerHost.sendHidMotion(x, y);
+    }
+
     private void moveCursor(float dx, float dy) {
         curX += dx; curY += dy;
         float d = (float) Math.hypot(curX - cx, curY - cy);
@@ -255,6 +304,10 @@ public class MouseView extends View {
     }
 
     private void ringStep(int sector) {
+        if (pointerHost != null) {
+            pointerHost.sendHidStep(sector, 4);
+            return;
+        }
         if (scrollMode) {
             if (sector == 0) scrollTotal += 1;
             else if (sector == 2) scrollTotal -= 1;
@@ -268,13 +321,17 @@ public class MouseView extends View {
             case 2: moveCursor(0, stepPx()); break;
             default: moveCursor(-stepPx(), 0); break;
         }
-        sendHidStep(sector);
+        sendHidStep(sector, Math.round(stepPx()));
         lastEvent = "十字ステップ " + "▲▶▼◀".charAt(sector);
     }
 
     // ---------- drawing ----------
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
+        if (pointerHost != null) {
+            if (R > 0) drawHub(c);
+            return;
+        }
         c.drawColor(COL_BG_OUT);
         // Face background
         p.setShader(gradFace); p.setStyle(Paint.Style.FILL);
@@ -575,6 +632,8 @@ public class MouseView extends View {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 float x = e.getX(idx), y = e.getY(idx);
+                if (pointerHost != null && action == MotionEvent.ACTION_DOWN
+                        && Math.hypot(x - hubX, y - hubY) > ringOuter * 1.02f) return false;
                 handleDown(pid, x, y, now);
                 break;
             }
@@ -595,8 +654,7 @@ public class MouseView extends View {
                 break;
             }
             case MotionEvent.ACTION_CANCEL: {
-                touches.clear();
-                leverPointerId = -1; leverDx = 0; leverDy = 0;
+                clearTouches();
                 break;
             }
         }
@@ -629,6 +687,7 @@ public class MouseView extends View {
             ringStep(sector);
             return;
         }
+        if (pointerHost != null) return;
         // Lower layer: the arc sectors (①), only where the hub does not cover.
         float th = clockDeg(x, y);
         if (th >= 120 && th < 240) {
@@ -671,7 +730,7 @@ public class MouseView extends View {
             buzz(15);
         }
         if (t.mode == MODE_LEVER && pid == leverPointerId) {
-            leverPointerId = -1; leverDx = 0; leverDy = 0;
+            releaseLever();
         }
     }
 
@@ -886,12 +945,17 @@ public class MouseView extends View {
         }
     }
 
-    private void sendHidStep(int sector) {
-        if (hidDevice == null || hidHost == null) return;
-        byte step = (byte) Math.min(127, Math.round(stepPx()));
-        byte dx = sector == 1 ? step : sector == 3 ? (byte) -step : 0;
-        byte dy = sector == 2 ? step : sector == 0 ? (byte) -step : 0;
-        if (!sendHidReport(HidReports.MOUSE_ID, HidReports.mouse(dx, dy, hidBootProtocol)) && hidHost != null) {
+    private void sendHidStep(int sector, int step) {
+        int dx = sector == 1 ? step : sector == 3 ? -step : 0;
+        int dy = sector == 2 ? step : sector == 0 ? -step : 0;
+        sendHidMotion(dx, dy);
+    }
+
+    private void sendHidMotion(int dx, int dy) {
+        if (hidDevice == null || hidHost == null || (dx == 0 && dy == 0)) return;
+        byte x = (byte) Math.max(-127, Math.min(127, dx));
+        byte y = (byte) Math.max(-127, Math.min(127, dy));
+        if (!sendHidReport(HidReports.MOUSE_ID, HidReports.mouse(x, y, hidBootProtocol)) && hidHost != null) {
             hidStatus = "HID移動レポート送信失敗";
             refreshHidState();
         }
