@@ -113,18 +113,23 @@ public class MouseView extends View {
     // Test panel / HID
     private boolean panelOpen = false;
     private final RectF panelRect = new RectF(), panelHidBtn = new RectF(), panelCloseBtn = new RectF();
-    private String hidStatus = "未実行";
+    private String hidStatus = "PCは未接続です";
     private BluetoothHidDevice hidDevice;
     private BluetoothDevice hidHost;
     private boolean hidRegistered = false;
     private boolean hidRegistrationPending;
     private boolean shuttingDown;
     private long discoverableUntilMs;
+    private boolean hidBootProtocol;
+    private byte hidKeyboardLeds;
+    private Runnable hidStateListener;
 
     private final Runnable loop = new Runnable() {
         @Override public void run() {
-            tick();
-            invalidate();
+            if (isShown()) {
+                tick();
+                invalidate();
+            }
             handler.postDelayed(this, 33);
         }
     };
@@ -671,9 +676,24 @@ public class MouseView extends View {
     }
 
     // ---------- Bluetooth HID pairing ----------
-    private void onHidButton() {
+    void setHidStateListener(Runnable listener) { hidStateListener = listener; }
+    boolean hasHidHost() { return hidHost != null; }
+    boolean isHidBusy() { return hidRegistrationPending; }
+    String getHidStatus() { return hidStatus; }
+
+    private void refreshHidState() {
+        invalidate();
+        if (hidStateListener != null) hidStateListener.run();
+    }
+
+    void onHidButton() {
         if (hidRegistrationPending) return;
-        if (hidHost != null) { unregisterHid(); hidStatus = "HIDを解除しました"; return; }
+        if (hidHost != null) {
+            unregisterHid();
+            hidStatus = "PCから切断しました";
+            refreshHidState();
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 31) {
             Context ctx = getContext();
             if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
@@ -681,6 +701,7 @@ public class MouseView extends View {
                 hidStatus = "Bluetooth権限を許可してね";
                 ((Activity) ctx).requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT,
                         Manifest.permission.BLUETOOTH_ADVERTISE}, REQ_BT_CONNECT);
+                refreshHidState();
                 return;
             }
         }
@@ -691,7 +712,7 @@ public class MouseView extends View {
     void onBluetoothPermissionResult(boolean granted) {
         if (granted) onHidButton();
         else hidStatus = "権限がなくて未実行";
-        invalidate();
+        refreshHidState();
     }
 
     private void startHidRegister() {
@@ -701,10 +722,17 @@ public class MouseView extends View {
         }
         try {
             BluetoothManager bm = (BluetoothManager) getContext().getSystemService(Context.BLUETOOTH_SERVICE);
-            if (bm == null) { hidStatus = "Bluetooth管理なし"; return; }
+            if (bm == null) {
+                hidStatus = "Bluetooth管理なし";
+                refreshHidState();
+                return;
+            }
             BluetoothAdapter adapter = bm.getAdapter();
-            if (adapter == null) { hidStatus = "Bluetoothアダプタなし"; return; }
-            if (!adapter.isEnabled()) { hidStatus = "BluetoothがOFF"; return; }
+            if (adapter == null || !adapter.isEnabled()) {
+                hidStatus = adapter == null ? "Bluetoothアダプタなし" : "BluetoothがOFF";
+                refreshHidState();
+                return;
+            }
             hidStatus = "HIDサービス接続中…";
             hidRegistrationPending = adapter.getProfileProxy(getContext(), new BluetoothProfile.ServiceListener() {
                 @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
@@ -721,15 +749,16 @@ public class MouseView extends View {
                     hidRegistered = false;
                     hidRegistrationPending = false;
                     hidHost = null;
+                    hidBootProtocol = false;
                     hidStatus = "HIDサービス切断";
-                    invalidate();
+                    refreshHidState();
                 }
             }, BluetoothProfile.HID_DEVICE);
             if (!hidRegistrationPending) hidStatus = "HIDサービス取得に失敗";
         } catch (Exception ex) {
             hidStatus = "例外: " + ex.getClass().getSimpleName();
         }
-        invalidate();
+        refreshHidState();
     }
 
     private void doRegisterApp() {
@@ -737,30 +766,18 @@ public class MouseView extends View {
         if (Build.VERSION.SDK_INT >= 31 && getContext().checkSelfPermission(
                 Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             hidStatus = "Bluetooth権限がありません";
-            invalidate();
+            refreshHidState();
             return;
         }
         if (hidDevice == null) {
             hidStatus = "HIDサービス未接続";
-            invalidate();
+            refreshHidState();
             return;
         }
         try {
-            byte[] descriptor = new byte[]{
-                    (byte) 0x05, (byte) 0x01, (byte) 0x09, (byte) 0x02, (byte) 0xA1, (byte) 0x01,
-                    (byte) 0x09, (byte) 0x01, (byte) 0xA1, (byte) 0x00,
-                    (byte) 0x05, (byte) 0x09, (byte) 0x19, (byte) 0x01, (byte) 0x29, (byte) 0x03,
-                    (byte) 0x15, (byte) 0x00, (byte) 0x25, (byte) 0x01, (byte) 0x95, (byte) 0x03,
-                    (byte) 0x75, (byte) 0x01, (byte) 0x81, (byte) 0x02,
-                    (byte) 0x95, (byte) 0x01, (byte) 0x75, (byte) 0x05, (byte) 0x81, (byte) 0x03,
-                    (byte) 0x05, (byte) 0x01, (byte) 0x09, (byte) 0x30, (byte) 0x09, (byte) 0x31,
-                    (byte) 0x09, (byte) 0x38, (byte) 0x15, (byte) 0x81, (byte) 0x25, (byte) 0x7F,
-                    (byte) 0x75, (byte) 0x08, (byte) 0x95, (byte) 0x03, (byte) 0x81, (byte) 0x06,
-                    (byte) 0xC0, (byte) 0xC0
-            };
             BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
-                    "TicMouse", "Bluetooth HID Mouse", "Sei",
-                    BluetoothHidDevice.SUBCLASS1_MOUSE, descriptor);
+                    "TicMouse Presenter", "Bluetooth HID Keyboard and Mouse", "Sei",
+                    BluetoothHidDevice.SUBCLASS1_COMBO, HidReports.DESCRIPTOR);
             Executor executor = getContext().getMainExecutor();
             BluetoothHidDevice.Callback callback = new BluetoothHidDevice.Callback() {
                 @Override public void onAppStatusChanged(BluetoothDevice device, boolean registered) {
@@ -771,22 +788,61 @@ public class MouseView extends View {
                         requestDiscoverable();
                     } else {
                         hidHost = null;
+                        hidBootProtocol = false;
                         hidStatus = "HID登録なし／解除済み";
                     }
-                    invalidate();
+                    refreshHidState();
                 }
                 @Override public void onConnectionStateChanged(BluetoothDevice device, int state) {
                     if (shuttingDown || !hidRegistered) return;
                     if (state == BluetoothProfile.STATE_CONNECTED) {
                         hidHost = device;
-                        hidStatus = "HID接続済み／外周で移動テスト";
+                        hidStatus = "PCとHID接続済み";
                     } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                        if (hidHost != null && !hidHost.equals(device)) return;
                         hidHost = null;
+                        hidBootProtocol = false;
+                        hidKeyboardLeds = 0;
                         hidStatus = "HID切断／再ペアリング可";
                     } else if (state == BluetoothProfile.STATE_CONNECTING) {
                         hidStatus = "PCとHID接続中…";
                     }
-                    invalidate();
+                    refreshHidState();
+                }
+                @Override public void onSetProtocol(BluetoothDevice device, byte protocol) {
+                    if (shuttingDown || !hidRegistered) return;
+                    hidBootProtocol = protocol == BluetoothHidDevice.PROTOCOL_BOOT_MODE;
+                }
+                @Override public void onGetReport(BluetoothDevice device, byte type, byte id, int bufferSize) {
+                    if (shuttingDown || hidDevice == null || !hidRegistered) return;
+                    try {
+                        if (type == BluetoothHidDevice.REPORT_TYPE_INPUT && id == HidReports.KEYBOARD_ID) {
+                            hidDevice.replyReport(device, type, id, HidReports.key(0, 0));
+                        } else if (type == BluetoothHidDevice.REPORT_TYPE_INPUT && id == HidReports.MOUSE_ID) {
+                            hidDevice.replyReport(device, type, id, HidReports.mouse((byte) 0, (byte) 0, hidBootProtocol));
+                        } else if (type == BluetoothHidDevice.REPORT_TYPE_OUTPUT && id == HidReports.KEYBOARD_ID) {
+                            hidDevice.replyReport(device, type, id, new byte[]{hidKeyboardLeds});
+                        } else {
+                            hidDevice.reportError(device, BluetoothHidDevice.ERROR_RSP_INVALID_RPT_ID);
+                        }
+                    } catch (SecurityException e) {
+                        onHidPermissionRevoked();
+                    }
+                }
+                @Override public void onSetReport(BluetoothDevice device, byte type, byte id, byte[] data) {
+                    if (shuttingDown || hidDevice == null || !hidRegistered) return;
+                    try {
+                        if (type != BluetoothHidDevice.REPORT_TYPE_OUTPUT || id != HidReports.KEYBOARD_ID) {
+                            hidDevice.reportError(device, BluetoothHidDevice.ERROR_RSP_INVALID_RPT_ID);
+                        } else if (data.length != 1) {
+                            hidDevice.reportError(device, BluetoothHidDevice.ERROR_RSP_INVALID_PARAM);
+                        } else {
+                            hidKeyboardLeds = data[0];
+                            hidDevice.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS);
+                        }
+                    } catch (SecurityException e) {
+                        onHidPermissionRevoked();
+                    }
                 }
             };
             boolean accepted = hidDevice.registerApp(sdp, null, null, executor, callback);
@@ -798,7 +854,7 @@ public class MouseView extends View {
         } catch (Exception ex) {
             hidStatus = "登録例外: " + ex.getClass().getSimpleName();
         }
-        invalidate();
+        refreshHidState();
     }
 
     private void requestDiscoverable() {
@@ -817,7 +873,7 @@ public class MouseView extends View {
         } catch (SecurityException ex) {
             hidStatus = "Bluetoothの検出権限がありません";
         }
-        invalidate();
+        refreshHidState();
     }
 
     void onDiscoverableResult(int duration) {
@@ -826,7 +882,7 @@ public class MouseView extends View {
             startHidRegister();
         } else if (hidRegistered && hidHost == null) {
             hidStatus = duration > 0 ? "Windowsで時計を追加（" + duration + "秒）" : "時計の検出が許可されていません";
-            invalidate();
+            refreshHidState();
         }
     }
 
@@ -835,15 +891,42 @@ public class MouseView extends View {
         byte step = (byte) Math.min(127, Math.round(stepPx()));
         byte dx = sector == 1 ? step : sector == 3 ? (byte) -step : 0;
         byte dy = sector == 2 ? step : sector == 0 ? (byte) -step : 0;
-        // This descriptor has no Report ID. The payload is buttons, X, Y and wheel.
-        try {
-            if (!hidDevice.sendReport(hidHost, 0, new byte[]{0, dx, dy, 0})) {
-                hidStatus = "HID移動レポート送信失敗";
-            }
-        } catch (SecurityException ex) {
-            hidHost = null;
-            hidStatus = "Bluetooth権限が取り消されました";
+        if (!sendHidReport(HidReports.MOUSE_ID, HidReports.mouse(dx, dy, hidBootProtocol)) && hidHost != null) {
+            hidStatus = "HID移動レポート送信失敗";
+            refreshHidState();
         }
+    }
+
+    boolean sendPresentationKey(int modifiers, int usage) {
+        if (hidHost == null) return false;
+        boolean pressed = sendHidReport(HidReports.KEYBOARD_ID, HidReports.key(modifiers, usage));
+        if (pressed) {
+            byte[] release = HidReports.key(0, 0);
+            if (sendHidReport(HidReports.KEYBOARD_ID, release)
+                    || sendHidReport(HidReports.KEYBOARD_ID, release)) return true;
+        }
+        if (hidHost != null) {
+            hidStatus = "キー送信に失敗しました";
+            refreshHidState();
+        }
+        return false;
+    }
+
+    private boolean sendHidReport(byte id, byte[] report) {
+        if (hidDevice == null || hidHost == null) return false;
+        try {
+            return hidDevice.sendReport(hidHost, id, report);
+        } catch (SecurityException ex) {
+            onHidPermissionRevoked();
+            return false;
+        }
+    }
+
+    private void onHidPermissionRevoked() {
+        hidHost = null;
+        hidBootProtocol = false;
+        hidStatus = "Bluetooth権限が取り消されました";
+        refreshHidState();
     }
 
     private void unregisterHid() {
@@ -860,6 +943,8 @@ public class MouseView extends View {
             hidRegistered = false;
             hidRegistrationPending = false;
             hidHost = null;
+            hidBootProtocol = false;
+            hidKeyboardLeds = 0;
         }
     }
 }
