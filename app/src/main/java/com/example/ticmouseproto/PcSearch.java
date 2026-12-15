@@ -32,7 +32,23 @@ final class PcSearch extends BroadcastReceiver {
         this.addRow = addRow;
     }
 
-    void start() {
+    static boolean hasPairedComputer(Context context) {
+        if (Build.VERSION.SDK_INT >= 31 && context.checkSelfPermission(
+                Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return false;
+        BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+        if (adapter == null) return false;
+        try {
+            for (BluetoothDevice device : adapter.getBondedDevices()) {
+                if (computerName(device) != null) return true;
+            }
+        } catch (SecurityException ignored) {
+            // The normal HID button will request the missing permissions.
+        }
+        return false;
+    }
+
+    void start(boolean rescan) {
         stop();
         results.clear();
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
@@ -43,6 +59,10 @@ final class PcSearch extends BroadcastReceiver {
                 return;
             }
             for (BluetoothDevice device : adapter.getBondedDevices()) add(device);
+            if (!results.isEmpty() && !rescan) {
+                status.setText(R.string.paired_computers);
+                return;
+            }
             if (Build.VERSION.SDK_INT < 31) {
                 status.setText("登録済みのPCのみ");
                 return;
@@ -66,12 +86,17 @@ final class PcSearch extends BroadcastReceiver {
         }
     }
 
+    private static String computerName(BluetoothDevice device) throws SecurityException {
+        BluetoothClass type = device.getBluetoothClass();
+        if (type == null || type.getMajorDeviceClass() != BluetoothClass.Device.Major.COMPUTER) return null;
+        String name = device.getName();
+        return name == null || name.trim().isEmpty() ? null : name;
+    }
+
     private void add(BluetoothDevice device) throws SecurityException {
         if (device == null || results.contains(device)) return;
-        BluetoothClass type = device.getBluetoothClass();
-        if (type == null || type.getMajorDeviceClass() != BluetoothClass.Device.Major.COMPUTER) return;
-        String name = device.getName();
-        if (name == null || name.trim().isEmpty()) return;
+        String name = computerName(device);
+        if (name == null) return;
         results.add(device);
         addRow.accept(device, name);
     }

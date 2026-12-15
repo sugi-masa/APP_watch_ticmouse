@@ -98,9 +98,9 @@ final class PresenterView extends FrameLayout {
         mode = button(settings, "", 15, SURFACE, TEXT, .13f, .51f, .49f, .755f, this::changeMode);
         disconnectOrPair = button(settings, "HID接続", 15, ACCENT, INK,
                 .51f, .51f, .87f, .755f, () -> {
-                    if (hid.canSearchPc()) {
+                    if (!hid.hasHidHost() && (hid.canSearchPc() || PcSearch.hasPairedComputer(context))) {
                         show(computers);
-                        searchComputers();
+                        searchComputers(false);
                     } else hid.onHidButton();
                 });
         pptTools = button(settings, "PPT操作", 15, SURFACE, TEXT, .30f, .77f, .70f, .95f,
@@ -126,7 +126,7 @@ final class PresenterView extends FrameLayout {
             });
             pcRows.addView(row);
         });
-        button(computers, "再検索", 13, SURFACE, TEXT, .19f, .72f, .49f, .90f, this::searchComputers);
+        button(computers, "再検索", 13, SURFACE, TEXT, .19f, .72f, .49f, .90f, () -> searchComputers(true));
         button(computers, "検出", 13, SURFACE, TEXT, .51f, .72f, .81f, .90f, () -> {
             show(settings);
             hid.onHidButton();
@@ -156,9 +156,9 @@ final class PresenterView extends FrameLayout {
         refreshConnection();
     }
 
-    private void searchComputers() {
+    private void searchComputers(boolean rescan) {
         pcRows.removeAllViews();
-        pcSearch.start();
+        pcSearch.start(rescan);
     }
 
     @Override protected void onDetachedFromWindow() {

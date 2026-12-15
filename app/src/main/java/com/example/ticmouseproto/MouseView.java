@@ -128,9 +128,11 @@ public class MouseView extends View {
     private int discoveryResult;
     private BluetoothDevice selectedPc;
     private boolean bondRequested;
+    private HidConnectionAttempt attempt;
     private final Runnable checkPairing = this::continuePcConnection;
     private final Runnable pcTimeout = () -> {
         clearPcSelection();
+        HidPairingService.end(getContext());
         hidStatus = "PC接続がタイムアウト";
         refreshHidState();
     };
@@ -194,6 +196,7 @@ public class MouseView extends View {
 
     void shutdown() {
         shuttingDown = true;
+        HidPairingService.end(getContext());
         handler.removeCallbacks(finishDiscovery);
         clearPcSelection();
         handler.removeCallbacks(loop);
@@ -766,6 +769,7 @@ public class MouseView extends View {
     void onHidButton() {
         if (isHidBusy()) return;
         if (hidHost != null) {
+            HidPairingService.end(getContext());
             unregisterHid();
             hidStatus = "PCから切断しました";
             refreshHidState();
@@ -787,6 +791,7 @@ public class MouseView extends View {
     }
 
     private void beginPairing() {
+        HidPairingService.begin(getContext());
         offerPcSearch = false;
         if (hidRegistered) requestDiscoverable();
         else startHidRegister();
@@ -870,8 +875,10 @@ public class MouseView extends View {
                     hidRegistrationPending = false;
                     hidRegistered = registered;
                     if (registered) {
-                        if (selectedPc != null) continuePcConnection();
-                        else requestDiscoverable();
+                        if (!restoreConnectedHost()) {
+                            if (selectedPc != null) continuePcConnection();
+                            else requestDiscoverable();
+                        }
                     } else {
                         hidHost = null;
                         hidBootProtocol = false;
@@ -886,17 +893,15 @@ public class MouseView extends View {
                 }
                 @Override public void onConnectionStateChanged(BluetoothDevice device, int state) {
                     if (shuttingDown || !hidRegistered) return;
+                    if (selectedPc != null && !selectedPc.equals(device)) return;
                     if (state == BluetoothProfile.STATE_CONNECTED) {
-                        clearPcSelection();
-                        offerPcSearch = false;
-                        hidHost = device;
-                        hidStatus = "PCとHID接続済み";
+                        setConnectedHost(device);
                     } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                         if (hidHost != null && !hidHost.equals(device)) return;
                         hidHost = null;
                         hidBootProtocol = false;
                         hidKeyboardLeds = 0;
-                        hidStatus = "HID切断／再ペアリング可";
+                        hidStatus = selectedPc != null ? "HID接続を確認中…" : "HID未接続";
                     } else if (state == BluetoothProfile.STATE_CONNECTING) {
                         hidStatus = "PCとHID接続中…";
                     }
@@ -951,9 +956,37 @@ public class MouseView extends View {
         refreshHidState();
     }
 
+    private void setConnectedHost(BluetoothDevice device) {
+        clearPcSelection();
+        offerPcSearch = false;
+        hidHost = device;
+        hidStatus = "PCとHID接続済み";
+        HidPairingService.end(getContext());
+    }
+
+    // A connection callback can arrive before the registration callback or while
+    // the Bluetooth system UI is on top. Query the HID profile, not the bond alone.
+    boolean restoreConnectedHost() {
+        if (!hidRegistered || hidDevice == null || shuttingDown) return false;
+        try {
+            for (BluetoothDevice host : hidDevice.getConnectedDevices()) {
+                if (selectedPc != null && !selectedPc.equals(host)) continue;
+                if (!host.equals(hidHost)) {
+                    setConnectedHost(host);
+                    refreshHidState();
+                }
+                return true;
+            }
+        } catch (SecurityException e) {
+            onHidPermissionRevoked();
+        }
+        return false;
+    }
+
     // Only a PC explicitly chosen on the watch may initiate an outgoing connection.
     void connectToPc(BluetoothDevice pc) {
         if (isHidBusy() || hidHost != null) return;
+        HidPairingService.begin(getContext());
         selectedPc = pc;
         handler.postDelayed(pcTimeout, 60000);
         continuePcConnection();
@@ -962,8 +995,26 @@ public class MouseView extends View {
     private void clearPcSelection() {
         selectedPc = null;
         bondRequested = false;
+        attempt = null;
         handler.removeCallbacks(checkPairing);
         handler.removeCallbacks(pcTimeout);
+    }
+
+    private void checkHidConnection() throws SecurityException {
+        long now = SystemClock.elapsedRealtime();
+        if (attempt == null) attempt = new HidConnectionAttempt(now);
+        HidConnectionAttempt.Result result = attempt.poll(hidDevice.getConnectionState(selectedPc),
+                now, () -> hidDevice.connect(selectedPc));
+        if (result == HidConnectionAttempt.Result.CONNECTED) {
+            setConnectedHost(selectedPc);
+        } else if (result == HidConnectionAttempt.Result.TIMED_OUT) {
+            clearPcSelection();
+            HidPairingService.end(getContext());
+            hidStatus = "ペアリング済み\nHIDは未接続";
+        } else {
+            hidStatus = "ペアリング済み\nHID接続を確認中…";
+            handler.postDelayed(checkPairing, 600);
+        }
     }
 
     private void continuePcConnection() {
@@ -983,8 +1034,7 @@ public class MouseView extends View {
                 startHidRegister();
                 if (!hidRegistrationPending) clearPcSelection();
             } else if (state == BluetoothDevice.BOND_BONDED) {
-                hidStatus = hidDevice.connect(selectedPc) ? "PCとHID接続中…" : "PCへの接続に失敗";
-                clearPcSelection();
+                checkHidConnection();
             } else if (selectedPc.createBond()) {
                 bondRequested = true;
                 hidStatus = "PCと時計で番号を確認";

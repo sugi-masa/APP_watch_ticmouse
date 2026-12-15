@@ -70,6 +70,8 @@ public class MainActivity extends Activity {
         if (discoverableResult != null) {
             mouseView.onDiscoverableResult(discoverableResult);
             discoverableResult = null;
+        } else {
+            mouseView.restoreConnectedHost();
         }
     }
 
