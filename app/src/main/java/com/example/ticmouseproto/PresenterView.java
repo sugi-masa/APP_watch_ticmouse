@@ -16,6 +16,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 // Created by MainActivity with its shared Bluetooth HID transport.
@@ -71,7 +73,18 @@ final class PresenterView extends FrameLayout {
             }
         });
         home.addView(pad, new Position(0, 0, 1, 1));
-        button(home, "設定", 16, SURFACE, TEXT, .29f, .715f, .71f, .95f, () -> show(settings));
+        ImageButton gear = new ImageButton(context);
+        gear.setContentDescription("設定");
+        gear.setImageResource(R.drawable.ic_settings);
+        gear.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.WHITE);
+        gear.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55a0eaff), null, mask));
+        gear.setPadding(0, 0, 0, 0);
+        gear.setOnClickListener(view -> show(settings));
+        // Keep the icon small within a 48dp target on a 192dp watch.
+        home.addView(gear, new Position(.375f, .70f, .625f, .95f));
 
         backButton(settings, home);
         connectionDetail = label(settings, "", .12f, .285f, .88f, .50f);

@@ -5,8 +5,11 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
@@ -23,13 +26,18 @@ final class TrackpadView extends View {
 
     private static final int LEFT_ACTION = View.generateViewId();
     private static final int RIGHT_ACTION = View.generateViewId();
-    private static final int ACCENT = 0xff86e5f4;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Controls controls;
     private final int touchSlop, doubleTapSlop;
     private final float gain;
 
-    private Shader face;
+    private final Shader face = new RadialGradient(0, -42, 218, 0xff142533, 0xff03080f, Shader.TileMode.CLAMP);
+    private final Shader metal = new LinearGradient(-125, -125, 125, 125,
+            new int[]{0xff283743, 0xff9fb7c6, 0xff233341, 0xff15222e, 0xff73899a, 0xff263541},
+            null, Shader.TileMode.CLAMP);
+    private final Path grid = new Path();
+    private final Path majorTicks = new Path(), minorTicks = new Path();
+    private final Drawable letters;
     private float cx, cy, radius;
     private boolean presentation, connected;
     private int pointerId = -1;
@@ -40,6 +48,28 @@ final class TrackpadView extends View {
     TrackpadView(Context context, Controls controls) {
         super(context);
         this.controls = controls;
+        letters = context.getDrawable(R.drawable.pad_letters);
+        letters.setBounds(-192, -192, 192, 192);
+        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setLetterSpacing(.2f);
+        // Build the dial once, leaving gaps for the illuminated arcs.
+        for (int angle = 0; angle < 360; angle += 3) {
+            int offset = Math.abs(angle % 180 - 90);
+            if (offset <= 7 || offset >= 57) continue;
+            float x = (float) Math.cos(Math.toRadians(angle));
+            float y = (float) Math.sin(Math.toRadians(angle));
+            boolean major = angle % 15 == 0;
+            int inner = major ? 171 : 175;
+            Path ticks = major ? majorTicks : minorTicks;
+            ticks.moveTo(180 * x, 180 * y);
+            ticks.lineTo(inner * x, inner * y);
+        }
+        for (int x = -156; x <= 156; x += 12) {
+            for (int y = -156; y <= 156; y += 12) {
+                if (x * x + y * y < 160 * 160) grid.addCircle(x, y, 1, Path.Direction.CW);
+            }
+        }
         ViewConfiguration configuration = ViewConfiguration.get(context);
         touchSlop = configuration.getScaledTouchSlop();
         doubleTapSlop = configuration.getScaledDoubleTapSlop();
@@ -64,48 +94,98 @@ final class TrackpadView extends View {
         cx = w / 2f;
         cy = h / 2f;
         radius = Math.min(cx, cy);
-        face = new LinearGradient(0, 0, w, Math.max(1, h),
-                new int[]{0xff23333e, 0xff11191f, 0xff19252d, 0xff0d1419},
-                new float[]{0f, .38f, .69f, 1f}, Shader.TileMode.CLAMP);
     }
 
     @Override protected void onDraw(Canvas canvas) {
+        int accent = presentation ? 0xffbc94ff : 0xff54eaff;
+        // The dial and vector lettering share a 384-unit square. Touches stay in screen pixels.
+        canvas.save();
+        canvas.translate(cx, cy);
+        canvas.scale(radius / 192f, radius / 192f);
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(face);
-        canvas.drawCircle(cx, cy, radius, paint);
+        canvas.drawCircle(0, 0, 192, paint);
         paint.setShader(null);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(radius * .009f);
-        paint.setColor(0xff455764);
-        canvas.drawCircle(cx, cy, radius * .965f, paint);
-        paint.setColor(0xff253b47);
-        canvas.drawCircle(cx, cy, radius * .92f, paint);
-        canvas.drawLine(cx, cy - radius * .48f, cx, cy + radius * .45f, paint);
-        for (int i = -5; i <= 5; i++) {
-            paint.setColor(i == 0 ? ACCENT : 0xff405963);
-            float x = cx + i * radius * .066f;
-            canvas.drawLine(x, cy - radius * .86f, x, cy - radius * .82f, paint);
+        paint.setColor(0x34426278);
+        canvas.drawPath(grid, paint);
+        drawBezel(canvas, accent);
+        letters.draw(canvas);
+        drawIndicators(canvas, accent);
+        canvas.restore();
+
+        if (pointerId != -1) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(accent);
+            paint.setAlpha(65);
+            canvas.drawCircle(lastX, lastY, radius * .09f, paint);
+            paint.setColor(accent);
+            canvas.drawCircle(lastX, lastY, radius * .025f, paint);
         }
+    }
+
+    private void drawBezel(Canvas canvas, int accent) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setAlpha(190);
+        paint.setShader(metal);
+        paint.setStrokeWidth(4);
+        canvas.drawCircle(0, 0, 186, paint);
+        paint.setShader(null);
+        paint.setColor(0xff23394a);
+        paint.setStrokeWidth(1);
+        canvas.drawCircle(0, 0, 166, paint);
+
+        paint.setColor(0xff70889b);
+        paint.setStrokeWidth(2.5f);
+        canvas.drawPath(majorTicks, paint);
+        paint.setColor(0xff344958);
+        paint.setStrokeWidth(1.5f);
+        canvas.drawPath(minorTicks, paint);
+
+        // Two illuminated rails and shorter index marks at twelve and six.
+        for (int side = 0; side < 2; side++) {
+            paint.setColor(accent);
+            paint.setStrokeWidth(12);
+            paint.setAlpha(30);
+            canvas.drawArc(-175, -175, 175, 175, -25, 50, false, paint);
+            paint.setStrokeWidth(5);
+            paint.setAlpha(255);
+            canvas.drawArc(-175, -175, 175, 175, -25, 50, false, paint);
+            canvas.drawArc(-175, -175, 175, 175, -32, 5, false, paint);
+            canvas.drawArc(-175, -175, 175, 175, 27, 5, false, paint);
+            canvas.drawArc(-175, -175, 175, 175, 84, 12, false, paint);
+            canvas.rotate(180);
+        }
+    }
+
+    private void drawIndicators(Canvas canvas, int accent) {
+        paint.setColor(0xff385467);
+        paint.setStrokeWidth(1.5f);
+        canvas.drawLine(0, -86, 0, -14, paint);
+        canvas.drawLine(0, 14, 0, 86, paint);
+        paint.setColor(accent);
+        paint.setStrokeWidth(2);
+        canvas.drawLine(-6, 0, 6, 0, paint);
+        canvas.drawLine(0, -6, 0, 6, paint);
 
         paint.setStyle(Paint.Style.FILL);
-        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        paint.setTextAlign(Paint.Align.CENTER);
-        paint.setTextSize(radius * .115f);
-        paint.setColor(connected ? ACCENT : 0xffafc0ca);
-        canvas.drawText(presentation ? "PPT" : "マウス", cx, cy - radius * .63f, paint);
-        paint.setTextSize(radius * .16f);
-        paint.setColor(0xffdbe8ed);
-        canvas.drawText(presentation ? "次へ" : "左クリック", cx - radius * .43f, cy, paint);
-        canvas.drawText(presentation ? "戻る" : "右クリック", cx + radius * .43f, cy, paint);
-        paint.setTextSize(radius * .091f);
-        paint.setColor(0xffa2b7c3);
-        canvas.drawText("ダブルタップ", cx - radius * .43f, cy + radius * .16f, paint);
-        canvas.drawText("ダブルタップ", cx + radius * .43f, cy + radius * .16f, paint);
-        if (pointerId != -1) {
-            paint.setColor(0x4086e5f4);
-            canvas.drawCircle(lastX, lastY, radius * .07f, paint);
-            paint.setColor(ACCENT);
-            canvas.drawCircle(lastX, lastY, radius * .021f, paint);
+        paint.setTextSize(21);
+        paint.setColor(accent);
+        canvas.drawText(presentation ? "PPT" : "MOUSE", 0, -107, paint);
+        paint.setStyle(connected ? Paint.Style.FILL : Paint.Style.STROKE);
+        paint.setColor(connected ? accent : 0xff8098a9);
+        canvas.drawCircle(0, -141, 4, paint);
+
+        if (presentation) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3);
+            paint.setColor(accent);
+            for (int side = 0; side < 2; side++) {
+                for (int x = -94; x <= -84; x += 10) {
+                    canvas.drawLine(x, 58, x + 7, 65, paint);
+                    canvas.drawLine(x, 72, x + 7, 65, paint);
+                }
+                canvas.scale(-1, 1);
+            }
         }
     }
 
