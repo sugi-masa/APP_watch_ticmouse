@@ -13,7 +13,7 @@
     <application
         android:allowBackup="false"
         android:label="TicMouse Proto"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/AppTheme">
 
         <activity
             android:name=".MainActivity"

@@ -48,8 +48,9 @@ public class MainActivity extends Activity {
             mouseView.setVisibility(View.GONE);
             presenterView.showHome();
             presenterView.setVisibility(View.VISIBLE);
-        } else if (!presenterView.goBack()) {
-            super.onBackPressed();
+        } else {
+            // Keep rightward pad gestures from exiting the app. The crown press still opens Home.
+            presenterView.goBack();
         }
     }
 
