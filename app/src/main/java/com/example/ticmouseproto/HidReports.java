@@ -35,6 +35,11 @@ final class HidReports {
     }
 
     static byte[] mouse(byte dx, byte dy, boolean bootProtocol) {
-        return bootProtocol ? new byte[]{0, dx, dy} : new byte[]{0, dx, dy, 0};
+        return mouse(0, dx, dy, 0, bootProtocol);
+    }
+
+    static byte[] mouse(int buttons, int dx, int dy, int wheel, boolean bootProtocol) {
+        return bootProtocol ? new byte[]{(byte) buttons, (byte) dx, (byte) dy}
+                : new byte[]{(byte) buttons, (byte) dx, (byte) dy, (byte) wheel};
     }
 }

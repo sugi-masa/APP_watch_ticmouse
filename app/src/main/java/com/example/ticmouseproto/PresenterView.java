@@ -2,6 +2,7 @@ package com.example.ticmouseproto;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -9,6 +10,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -32,37 +35,55 @@ final class PresenterView extends FrameLayout {
     private static final int LEFT_CONTROL = 0x01, A = 0x04, L = 0x0f;
 
     private final MouseView hid;
-    private final Panel home, actions, pointerOptions, connection, confirm;
-    private final Button status, next, previous, start, blank, end, laser, arrow, disconnectOrPair;
+    private final SharedPreferences preferences;
+    private final Panel home, settings, actions, pointerOptions, confirm;
+    private final Button mode, pptTools, start, blank, end, laser, arrow, disconnectOrPair;
+    private final TrackpadView pad;
     private final TextView connectionDetail;
     private Panel current;
+    private boolean presentation;
+    private float rotaryRemainder;
 
-    PresenterView(Context context, MouseView hid, Runnable showMouse) {
+    PresenterView(Context context, MouseView hid) {
         super(context);
         this.hid = hid;
+        preferences = context.getSharedPreferences("ticmouse", Context.MODE_PRIVATE);
+        presentation = preferences.getBoolean("presentation", false);
         setBackgroundColor(BACKGROUND);
 
         home = panel();
+        settings = panel();
         actions = panel();
         pointerOptions = panel();
-        connection = panel();
         confirm = panel();
-        status = button(home, "PCと接続", 14, SURFACE, TEXT, .25f, .055f, .75f, .248f, () -> {
-            show(connection);
-            if (!hid.hasHidHost() && !hid.isHidBusy()) hid.onHidButton();
-        });
-        MouseView board = new MouseView(context, hid);
-        board.setContentDescription("ポインター操作。中央レバーで連続移動、外周の矢印で微調整");
-        home.addView(board, new Position(.25f, .25f, .75f, .75f));
-        previous = button(home, "‹\n戻る", 15, SURFACE, TEXT, .025f, .36f, .24f, .64f,
-                () -> send(0, PAGE_UP));
-        next = button(home, "›\n次へ", 15, ACCENT, INK, .76f, .36f, .975f, .64f,
-                () -> send(0, PAGE_DOWN));
-        previous.setContentDescription("前のスライドまたはアニメーション");
-        next.setContentDescription("次のスライドまたはアニメーション");
-        button(home, "操作", 16, SURFACE, TEXT, .29f, .757f, .71f, .95f, () -> show(actions));
+        pad = new TrackpadView(context, new TrackpadView.Controls() {
+            @Override public void move(int x, int y) {
+                hid.sendHidMotion(x, y);
+            }
 
-        backButton(actions, home);
+            @Override public void activate(boolean left) {
+                if (!hid.hasHidHost()) return;
+                if (presentation) {
+                    send(0, left ? PAGE_DOWN : PAGE_UP);
+                } else if (hid.sendMouseClick(left)) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                }
+            }
+        });
+        home.addView(pad, new Position(0, 0, 1, 1));
+        button(home, "設定", 16, SURFACE, TEXT, .29f, .715f, .71f, .95f, () -> show(settings));
+
+        backButton(settings, home);
+        connectionDetail = label(settings, "", .12f, .285f, .88f, .50f);
+        connectionDetail.setTextSize(13);
+        connectionDetail.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+        mode = button(settings, "", 15, SURFACE, TEXT, .13f, .51f, .49f, .755f, this::changeMode);
+        disconnectOrPair = button(settings, "HID接続", 15, ACCENT, INK,
+                .51f, .51f, .87f, .755f, hid::onHidButton);
+        pptTools = button(settings, "PPT操作", 15, SURFACE, TEXT, .30f, .77f, .70f, .95f,
+                () -> show(actions));
+
+        backButton(actions, settings);
         start = button(actions, "現在から\n開始", 14, ACCENT, INK, .13f, .325f, .49f, .575f,
                 () -> sendAndReturn(LEFT_SHIFT, F5));
         blank = button(actions, "黒画面\n切替", 14, SURFACE, TEXT, .51f, .325f, .87f, .575f,
@@ -76,13 +97,6 @@ final class PresenterView extends FrameLayout {
                 () -> sendAndReturn(LEFT_CONTROL, L));
         arrow = button(pointerOptions, "矢印", 15, SURFACE, TEXT, .51f, .325f, .87f, .575f,
                 () -> sendAndReturn(LEFT_CONTROL, A));
-        button(pointerOptions, "マウス画面", 15, SURFACE, TEXT, .22f, .595f, .78f, .845f, showMouse);
-
-        backButton(connection, home);
-        connectionDetail = label(connection, "", .13f, .325f, .87f, .59f);
-        connectionDetail.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
-        disconnectOrPair = button(connection, "ペアリング", 16, ACCENT, INK,
-                .22f, .61f, .78f, .86f, hid::onHidButton);
 
         backButton(confirm, actions);
         label(confirm, "スライドショーを\n終了しますか？", .12f, .325f, .88f, .57f);
@@ -95,28 +109,48 @@ final class PresenterView extends FrameLayout {
 
     void refreshConnection() {
         boolean connected = hid.hasHidHost();
-        status.setText(connected ? "● PC接続済み" : hid.isHidBusy() ? "接続中…" : "PCと接続");
+        pad.updateMode(presentation, connected);
+        if (!connected) rotaryRemainder = 0;
+        mode.setText(presentation ? "モード\nPPT" : "モード\nマウス");
+        mode.setContentDescription(presentation ? "PPTモード。押してマウスモードに変更" :
+                "マウスモード。押してPPTモードに変更");
+        pptTools.setEnabled(presentation);
         connectionDetail.setText(hid.getHidStatus());
-        disconnectOrPair.setText(connected ? "切断" : "ペアリング");
+        disconnectOrPair.setText(connected ? "HID切断" : "HID接続");
         disconnectOrPair.setEnabled(!hid.isHidBusy());
-        next.setEnabled(connected);
-        previous.setEnabled(connected);
         start.setEnabled(connected);
         blank.setEnabled(connected);
         end.setEnabled(connected);
         laser.setEnabled(connected);
         arrow.setEnabled(connected);
-        if (!connected && current == confirm) show(connection);
+        if (!connected && current == confirm) show(settings);
     }
 
-    void showHome() {
-        show(home);
+    private void changeMode() {
+        presentation = !presentation;
+        preferences.edit().putBoolean("presentation", presentation).apply();
+        refreshConnection();
     }
 
-    boolean goBack() {
-        if (current == home) return false;
-        show(current == confirm || current == pointerOptions ? actions : home);
+    boolean handleRotary(MotionEvent event) {
+        if (current != home || event.getActionMasked() != MotionEvent.ACTION_SCROLL
+                || !event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) return false;
+        if (hid.hasHidHost()) {
+            for (int i = 0; i < event.getHistorySize(); i++) {
+                rotaryRemainder += event.getHistoricalAxisValue(MotionEvent.AXIS_SCROLL, i);
+            }
+            rotaryRemainder += event.getAxisValue(MotionEvent.AXIS_SCROLL);
+            int ticks = (int) rotaryRemainder;
+            rotaryRemainder -= ticks;
+            hid.sendScroll(ticks);
+        }
         return true;
+    }
+
+    void goBack() {
+        if (current == confirm || current == pointerOptions) show(actions);
+        else if (current == actions) show(settings);
+        else if (current == settings) show(home);
     }
 
     private boolean send(int modifiers, int key) {
@@ -124,7 +158,7 @@ final class PresenterView extends FrameLayout {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             return true;
         }
-        show(connection);
+        show(settings);
         return false;
     }
 
@@ -133,6 +167,10 @@ final class PresenterView extends FrameLayout {
     }
 
     private void show(Panel panel) {
+        if (current == home) {
+            pad.reset();
+            rotaryRemainder = 0;
+        }
         if (current != null) current.setVisibility(GONE);
         current = panel;
         panel.setVisibility(VISIBLE);

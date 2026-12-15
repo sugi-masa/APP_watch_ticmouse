@@ -953,14 +953,42 @@ public class MouseView extends View {
         sendHidMotion(dx, dy);
     }
 
-    private void sendHidMotion(int dx, int dy) {
-        if (hidDevice == null || hidHost == null || (dx == 0 && dy == 0)) return;
-        byte x = (byte) Math.max(-127, Math.min(127, dx));
-        byte y = (byte) Math.max(-127, Math.min(127, dy));
-        if (!sendHidReport(HidReports.MOUSE_ID, HidReports.mouse(x, y, hidBootProtocol)) && hidHost != null) {
+    void sendHidMotion(int dx, int dy) {
+        sendRelativeMouse(dx, dy, 0);
+    }
+
+    void sendScroll(int wheel) {
+        if (!hidBootProtocol) sendRelativeMouse(0, 0, wheel);
+    }
+
+    private void sendRelativeMouse(int dx, int dy, int wheel) {
+        while (hidHost != null && (dx != 0 || dy != 0 || wheel != 0)) {
+            int x = reportDelta(dx);
+            int y = reportDelta(dy);
+            int scroll = reportDelta(wheel);
+            if (!sendMouseReport(0, x, y, scroll)) return;
+            dx -= x;
+            dy -= y;
+            wheel -= scroll;
+        }
+    }
+
+    private int reportDelta(int value) {
+        return Math.max(-127, Math.min(127, value));
+    }
+
+    boolean sendMouseClick(boolean left) {
+        return sendMouseReport(left ? 1 : 2, 0, 0, 0)
+                && (sendMouseReport(0, 0, 0, 0) || sendMouseReport(0, 0, 0, 0));
+    }
+
+    private boolean sendMouseReport(int buttons, int x, int y, int wheel) {
+        boolean sent = sendHidReport(HidReports.MOUSE_ID, HidReports.mouse(buttons, x, y, wheel, hidBootProtocol));
+        if (!sent && hidHost != null) {
             hidStatus = "HID移動レポート送信失敗";
             refreshHidState();
         }
+        return sent;
     }
 
     boolean sendPresentationKey(int modifiers, int usage) {

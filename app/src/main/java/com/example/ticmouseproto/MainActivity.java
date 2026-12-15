@@ -6,12 +6,10 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.View;
-import android.view.ViewGroup.LayoutParams;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
-import android.widget.FrameLayout;
 
 public class MainActivity extends Activity {
     private MouseView mouseView;
@@ -23,13 +21,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         mouseView = new MouseView(this);
-        presenterView = new PresenterView(this, mouseView, this::showMouse);
+        presenterView = new PresenterView(this, mouseView);
         mouseView.setHidStateListener(presenterView::refreshConnection);
-        FrameLayout screen = new FrameLayout(this);
-        screen.addView(mouseView, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        screen.addView(presenterView, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        mouseView.setVisibility(View.GONE);
-        setContentView(screen);
+        setContentView(presenterView);
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = this::onBackPressed;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -37,21 +31,15 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showMouse() {
-        presenterView.setVisibility(View.GONE);
-        mouseView.setVisibility(View.VISIBLE);
+    @Override
+    public void onBackPressed() {
+        // A rightward gesture on the active pad must never leave the activity.
+        presenterView.goBack();
     }
 
     @Override
-    public void onBackPressed() {
-        if (mouseView.getVisibility() == View.VISIBLE) {
-            mouseView.setVisibility(View.GONE);
-            presenterView.showHome();
-            presenterView.setVisibility(View.VISIBLE);
-        } else {
-            // Keep rightward pad gestures from exiting the app. The crown press still opens Home.
-            presenterView.goBack();
-        }
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        return (presenterView != null && presenterView.handleRotary(event)) || super.dispatchGenericMotionEvent(event);
     }
 
     @Override
