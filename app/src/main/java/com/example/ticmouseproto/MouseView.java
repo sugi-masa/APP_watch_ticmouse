@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothProfile;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -34,6 +35,8 @@ import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executor;
 
 /**
@@ -130,6 +133,12 @@ public class MouseView extends View {
     private boolean hidBootProtocol;
     private byte hidKeyboardLeds;
     private Runnable hidStateListener;
+    private BluetoothDevice pendingTarget;
+    private boolean pendingPairing;
+
+    private SharedPreferences prefs() {
+        return getContext().getSharedPreferences("ticmouse", Context.MODE_PRIVATE);
+    }
 
     private final Runnable loop = new Runnable() {
         @Override public void run() {
@@ -778,23 +787,10 @@ public class MouseView extends View {
             // Wear OS はアプリからの検出許可を拒否する。既にペアリング済みの
             // PCがあれば時計側からHID接続を試み、無ければBluetooth設定画面
             // （開いている間は検出可能）へ誘導する。
-            BluetoothDevice pc = findBondedPc();
+            BluetoothDevice pc = preferredPc();
             Log.i("TicMouseHID", "bondedPc=" + (pc == null ? "none" : safeName(pc)));
             if (pc != null && hidDevice != null) {
-                boolean accepted = false;
-                try {
-                    accepted = hidDevice.connect(pc);
-                    Log.i("TicMouseHID", "connect accepted=" + accepted);
-                } catch (SecurityException ignored) {
-                }
-                if (accepted) {
-                    hidEventLog = "";
-                    hidStatus = "PCへHID接続を要求中…";
-                    refreshHidState();
-                    return;
-                }
-                hidStatus = "接続要求が拒否された";
-                refreshHidState();
+                connectNow(pc);
                 return;
             }
             try {
@@ -885,7 +881,16 @@ public class MouseView extends View {
                     hidRegistrationPending = false;
                     hidRegistered = registered;
                     if (registered) {
-                        requestDiscoverable();
+                        if (pendingPairing) {
+                            pendingPairing = false;
+                            openBluetoothSettings();
+                        } else if (pendingTarget != null) {
+                            BluetoothDevice target = pendingTarget;
+                            pendingTarget = null;
+                            connectNow(target);
+                        } else {
+                            requestDiscoverable();
+                        }
                     } else {
                         hidHost = null;
                         hidBootProtocol = false;
@@ -901,13 +906,26 @@ public class MouseView extends View {
                     if (state == BluetoothProfile.STATE_CONNECTED) {
                         logHidEvent("接続OK");
                         hidHost = device;
-                        hidStatus = "PCとHID接続済み";
+                        String name = deviceName(device);
+                        hidStatus = name + " と接続済み";
+                        prefs().edit().putString("last_pc_address", device.getAddress())
+                                .putString("last_pc_name", name)
+                                .putString("connected_pc_name", name).apply();
+                        requestTileUpdate();
                     } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                         if (hidHost != null && !hidHost.equals(device)) return;
                         hidHost = null;
                         hidBootProtocol = false;
                         hidKeyboardLeds = 0;
-                        hidStatus = "HID切断 " + hidEventLog;
+                        prefs().edit().remove("connected_pc_name").apply();
+                        requestTileUpdate();
+                        if (pendingTarget != null) {
+                            BluetoothDevice target = pendingTarget;
+                            pendingTarget = null;
+                            connectNow(target);
+                        } else {
+                            hidStatus = "HID切断 " + hidEventLog;
+                        }
                     } else if (state == BluetoothProfile.STATE_CONNECTING) {
                         logHidEvent("接続中");
                         hidStatus = "PCとHID接続中…";
@@ -982,23 +1000,124 @@ public class MouseView extends View {
         catch (SecurityException e) { return d.getAddress(); }
     }
 
-    private BluetoothDevice findBondedPc() {
+    /** Bonded computers, most recently connected first. */
+    List<BluetoothDevice> bondedPcs() {
+        List<BluetoothDevice> pcs = new ArrayList<>();
         try {
             BluetoothManager bm = (BluetoothManager) getContext()
                     .getSystemService(Context.BLUETOOTH_SERVICE);
-            if (bm == null || bm.getAdapter() == null) return null;
+            if (bm == null || bm.getAdapter() == null) return pcs;
             for (BluetoothDevice d : bm.getAdapter().getBondedDevices()) {
                 BluetoothClass bc = d.getBluetoothClass();
-                Log.i("TicMouseHID", "bonded " + safeName(d) + " major="
-                        + (bc == null ? -1 : bc.getMajorDeviceClass()));
                 if (bc != null && bc.getMajorDeviceClass()
                         == BluetoothClass.Device.Major.COMPUTER) {
-                    return d;
+                    pcs.add(d);
                 }
             }
         } catch (SecurityException ignored) {
         }
-        return null;
+        String last = prefs().getString("last_pc_address", null);
+        pcs.sort((a, b) -> Boolean.compare(
+                b.getAddress().equals(last), a.getAddress().equals(last)));
+        return pcs;
+    }
+
+    private BluetoothDevice preferredPc() {
+        List<BluetoothDevice> pcs = bondedPcs();
+        return pcs.isEmpty() ? null : pcs.get(0);
+    }
+
+    static String deviceName(BluetoothDevice d) {
+        if (d == null) return "";
+        try {
+            String n = d.getName();
+            return n == null || n.isEmpty() ? d.getAddress() : n;
+        } catch (SecurityException e) {
+            return d.getAddress();
+        }
+    }
+
+    BluetoothDevice hidHostDevice() { return hidHost; }
+
+    /** Connect to a bonded PC, switching away from the current host if needed. */
+    void connectToPc(BluetoothDevice pc) {
+        if (pc == null) return;
+        if (pc.equals(hidHost)) {
+            disconnectCurrent();
+            return;
+        }
+        if (!hidRegistered) {
+            pendingTarget = pc;
+            hidStatus = deviceName(pc) + " へ接続準備中…";
+            refreshHidState();
+            if (!hidRegistrationPending) startHidRegister();
+            return;
+        }
+        if (hidHost != null) {
+            pendingTarget = pc;
+            hidStatus = deviceName(pc) + " へ切替中…";
+            refreshHidState();
+            try {
+                if (hidDevice != null) hidDevice.disconnect(hidHost);
+            } catch (SecurityException ignored) {
+            }
+            return;
+        }
+        connectNow(pc);
+    }
+
+    /** Disconnect the current host but keep the HID registration alive. */
+    void disconnectCurrent() {
+        pendingTarget = null;
+        if (hidHost == null || hidDevice == null) return;
+        try {
+            hidDevice.disconnect(hidHost);
+            hidStatus = "切断中…";
+        } catch (SecurityException ignored) {
+        }
+        refreshHidState();
+    }
+
+    private void connectNow(BluetoothDevice pc) {
+        boolean accepted = false;
+        try {
+            accepted = hidDevice != null && hidDevice.connect(pc);
+            Log.i("TicMouseHID", "connect " + safeName(pc) + " accepted=" + accepted);
+        } catch (SecurityException ignored) {
+        }
+        hidEventLog = "";
+        hidStatus = accepted ? deviceName(pc) + " へ接続要求中…" : "接続要求が拒否された";
+        refreshHidState();
+    }
+
+    /** Keep registration alive (foreground service) and open Bluetooth settings to pair a new PC. */
+    void openPairingSettings() {
+        if (hidRegistered) {
+            openBluetoothSettings();
+        } else {
+            pendingPairing = true;
+            hidStatus = "ペアリング準備中…";
+            refreshHidState();
+            if (!hidRegistrationPending) startHidRegister();
+        }
+    }
+
+    private void openBluetoothSettings() {
+        try {
+            getContext().startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+            hidStatus = "設定でPCを探してペアリングしてね";
+        } catch (ActivityNotFoundException ex) {
+            hidStatus = "設定→接続→Bluetoothを開いてね";
+        }
+        refreshHidState();
+    }
+
+    private void requestTileUpdate() {
+        try {
+            androidx.wear.tiles.TileService.getUpdater(getContext())
+                    .requestUpdate(TicMouseTileService.class);
+        } catch (Exception ignored) {
+        }
     }
 
     private void requestDiscoverable() {
@@ -1131,6 +1250,8 @@ public class MouseView extends View {
             hidHost = null;
             hidBootProtocol = false;
             hidKeyboardLeds = 0;
+            prefs().edit().remove("connected_pc_name").apply();
+            requestTileUpdate();
         }
     }
 }

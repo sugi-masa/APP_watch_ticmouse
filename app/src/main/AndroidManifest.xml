@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.ticmouseproto"
-    android:versionCode="24"
-    android:versionName="0.9.5">
+    android:versionCode="25"
+    android:versionName="0.9.6">
 
     <!-- injected for hand-rolled build: Gradle normally supplies these -->
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="33" />
@@ -29,6 +29,20 @@
             android:name=".HidKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".TicMouseTileService"
+            android:exported="true"
+            android:label="TicMouse"
+            android:icon="@drawable/ic_settings"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data
+                android:name="androidx.wear.tiles.PREVIEW"
+                android:resource="@drawable/ic_settings" />
+        </service>
 
         <activity
             android:name=".MainActivity"

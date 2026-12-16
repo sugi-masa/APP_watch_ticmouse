@@ -1,6 +1,7 @@
 package com.example.ticmouseproto;
 
 import android.annotation.SuppressLint;
+import android.bluetooth.BluetoothDevice;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -20,6 +21,8 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.TextView;
 
+import java.util.List;
+
 // Created by MainActivity with its shared Bluetooth HID transport.
 @SuppressLint("ViewConstructor")
 final class PresenterView extends FrameLayout {
@@ -38,7 +41,7 @@ final class PresenterView extends FrameLayout {
 
     private final MouseView hid;
     private final SharedPreferences preferences;
-    private final Panel home, settings, actions, pointerOptions, confirm;
+    private final Panel home, settings, actions, pointerOptions, confirm, pcs;
     private final Button mode, pptTools, start, blank, end, laser, arrow, disconnectOrPair;
     private final TrackpadView pad;
     private final TextView connectionDetail;
@@ -58,6 +61,7 @@ final class PresenterView extends FrameLayout {
         actions = panel();
         pointerOptions = panel();
         confirm = panel();
+        pcs = panel();
         pad = new TrackpadView(context, new TrackpadView.Controls() {
             @Override public void move(int x, int y) {
                 hid.sendHidMotion(x, y);
@@ -90,11 +94,15 @@ final class PresenterView extends FrameLayout {
         connectionDetail = label(settings, "", .12f, .285f, .88f, .50f);
         connectionDetail.setTextSize(13);
         connectionDetail.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
-        mode = button(settings, "", 15, SURFACE, TEXT, .13f, .51f, .49f, .755f, this::changeMode);
+        mode = button(settings, "", 15, SURFACE, TEXT, .13f, .50f, .49f, .69f, this::changeMode);
         disconnectOrPair = button(settings, "HID接続", 15, ACCENT, INK,
-                .51f, .51f, .87f, .755f, hid::onHidButton);
-        pptTools = button(settings, "PPT操作", 15, SURFACE, TEXT, .30f, .77f, .70f, .95f,
+                .51f, .50f, .87f, .69f, hid::onHidButton);
+        button(settings, "PC切替", 15, SURFACE, TEXT, .13f, .71f, .49f, .90f,
+                () -> { refreshPcList(); show(pcs); });
+        pptTools = button(settings, "PPT操作", 15, SURFACE, TEXT, .51f, .71f, .87f, .90f,
                 () -> show(actions));
+
+        backButton(pcs, settings);
 
         backButton(actions, settings);
         start = button(actions, "現在から\n開始", 14, ACCENT, INK, .13f, .325f, .49f, .575f,
@@ -137,12 +145,34 @@ final class PresenterView extends FrameLayout {
         laser.setEnabled(connected);
         arrow.setEnabled(connected);
         if (!connected && current == confirm) show(settings);
+        if (current == pcs) refreshPcList();
     }
 
     private void changeMode() {
         presentation = !presentation;
         preferences.edit().putBoolean("presentation", presentation).apply();
         refreshConnection();
+    }
+
+    private void refreshPcList() {
+        // Keep only the back button (first child), rebuild PC rows.
+        while (pcs.getChildCount() > 1) pcs.removeViewAt(1);
+        List<BluetoothDevice> list = hid.bondedPcs();
+        BluetoothDevice host = hid.hidHostDevice();
+        if (list.isEmpty()) {
+            label(pcs, "ペアリング済みPCなし", .12f, .34f, .88f, .52f);
+        }
+        int rows = Math.min(list.size(), 3);
+        for (int i = 0; i < rows; i++) {
+            BluetoothDevice pc = list.get(i);
+            boolean connected = pc.equals(host);
+            float top = .32f + i * .17f;
+            button(pcs, (connected ? "● " : "") + MouseView.deviceName(pc), 14,
+                    connected ? ACCENT : SURFACE, connected ? INK : TEXT,
+                    .14f, top, .86f, top + .15f, () -> hid.connectToPc(pc));
+        }
+        button(pcs, "＋ 新しいPCとペアリング", 13, SURFACE, TEXT,
+                .14f, .84f, .86f, .97f, hid::openPairingSettings);
     }
 
     boolean handleRotary(MotionEvent event) {
@@ -163,6 +193,7 @@ final class PresenterView extends FrameLayout {
     void goBack() {
         if (current == confirm || current == pointerOptions) show(actions);
         else if (current == actions) show(settings);
+        else if (current == pcs) show(settings);
         else if (current == settings) show(home);
     }
 
