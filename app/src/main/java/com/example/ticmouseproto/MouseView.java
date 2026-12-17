@@ -990,7 +990,7 @@ public class MouseView extends View {
                 hidRegistrationPending = true;
                 hidStatus = "登録を再試行中… (" + registerAttempts + "/3)";
                 try { hidDevice.unregisterApp(); } catch (Exception ignored) {}
-                postDelayed(this::doRegisterApp, 1000);
+                new Handler(Looper.getMainLooper()).postDelayed(this::doRegisterApp, 1000);
             } else {
                 registerAttempts = 0;
                 hidRegistrationPending = false;
