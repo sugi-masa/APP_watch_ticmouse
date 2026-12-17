@@ -10,8 +10,8 @@ android {
         applicationId "com.example.ticmouseproto"
         minSdk 30
         targetSdk 33
-        versionCode 27
-        versionName "0.9.8"
+        versionCode 28
+        versionName "0.9.9"
     }
 
     buildTypes {

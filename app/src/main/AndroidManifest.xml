@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.ticmouseproto"
-    android:versionCode="27"
-    android:versionName="0.9.8">
+    android:versionCode="28"
+    android:versionName="0.9.9">
 
     <!-- injected for hand-rolled build: Gradle normally supplies these -->
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="33" />

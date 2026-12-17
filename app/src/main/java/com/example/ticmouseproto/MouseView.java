@@ -814,6 +814,10 @@ public class MouseView extends View {
 
     private void startHidRegister() {
         registerAttempts = 0;
+        startHidRegisterInternal();
+    }
+
+    private void startHidRegisterInternal() {
         if (hidDevice != null) {
             doRegisterApp();
             return;
@@ -846,6 +850,7 @@ public class MouseView extends View {
                     if (profile != BluetoothProfile.HID_DEVICE || shuttingDown) return;
                     hidRegistered = false;
                     hidRegistrationPending = false;
+                    hidDevice = null;
                     hidHost = null;
                     hidBootProtocol = false;
                     hidStatus = "HIDサービス切断";
@@ -983,14 +988,36 @@ public class MouseView extends View {
                 registerAttempts = 0;
                 hidRegistrationPending = true;
                 hidStatus = "登録要求OK、結果待ち…";
-            } else if (registerAttempts < 3) {
+            } else if (registerAttempts < 5) {
                 // A stale registration (e.g. left by a previous process after
                 // an update) makes registerApp return false. Clear it and retry.
                 registerAttempts++;
                 hidRegistrationPending = true;
-                hidStatus = "登録を再試行中… (" + registerAttempts + "/3)";
-                try { hidDevice.unregisterApp(); } catch (Exception ignored) {}
-                new Handler(Looper.getMainLooper()).postDelayed(this::doRegisterApp, 1000);
+                hidStatus = "登録を再試行中… (" + registerAttempts + "/5)";
+                try {
+                    boolean un = hidDevice.unregisterApp();
+                    Log.i("TicMouseHID", "unregisterApp accepted=" + un);
+                } catch (Exception e) {
+                    Log.i("TicMouseHID", "unregisterApp failed " + e);
+                }
+                if (registerAttempts >= 2) {
+                    // The cached profile proxy may be stale (service null makes
+                    // registerApp return false); drop it and re-acquire.
+                    try {
+                        BluetoothManager bm = (BluetoothManager) getContext()
+                                .getSystemService(Context.BLUETOOTH_SERVICE);
+                        if (bm != null && bm.getAdapter() != null) {
+                            bm.getAdapter().closeProfileProxy(
+                                    BluetoothProfile.HID_DEVICE, hidDevice);
+                        }
+                    } catch (Exception ignored) {}
+                    hidDevice = null;
+                    new Handler(Looper.getMainLooper())
+                            .postDelayed(this::startHidRegisterInternal, 1500);
+                } else {
+                    new Handler(Looper.getMainLooper())
+                            .postDelayed(this::doRegisterApp, 1500);
+                }
             } else {
                 registerAttempts = 0;
                 hidRegistrationPending = false;
