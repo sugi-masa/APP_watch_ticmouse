@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothHidDevice;
+import android.bluetooth.BluetoothHidDeviceAppQosSettings;
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -864,6 +865,43 @@ public class MouseView extends View {
         refreshHidState();
     }
 
+    private long retryDelayMs() {
+        long[] delays = {500, 1000, 2000, 4000, 8000, 8000, 8000, 8000};
+        int i = Math.min(registerAttempts, delays.length - 1);
+        return delays[i];
+    }
+
+    private int currentImportance() {
+        try {
+            android.app.ActivityManager.RunningAppProcessInfo info =
+                    new android.app.ActivityManager.RunningAppProcessInfo();
+            android.app.ActivityManager.getMyMemoryState(info);
+            return info.importance;
+        } catch (Exception e) { return -1; }
+    }
+
+    // Drop every piece of HID state we hold: unregister, close the profile
+    // proxy, clear host/protocol flags. The foreground service stays up so
+    // process importance does not drop while we re-register.
+    private void resetHidProxy() {
+        try { if (hidDevice != null) Log.i("TicMouseHID", "reset unregister=" + hidDevice.unregisterApp()); }
+        catch (Exception e) { Log.i("TicMouseHID", "reset unregister failed " + e); }
+        try {
+            BluetoothManager bm = (BluetoothManager) getContext()
+                    .getSystemService(Context.BLUETOOTH_SERVICE);
+            if (bm != null && bm.getAdapter() != null && hidDevice != null) {
+                bm.getAdapter().closeProfileProxy(BluetoothProfile.HID_DEVICE, hidDevice);
+            }
+        } catch (Exception ignored) {}
+        hidDevice = null;
+        hidRegistered = false;
+        hidRegistrationPending = false;
+        hidHost = null;
+        hidBootProtocol = false;
+        hidKeyboardLeds = 0;
+        discoverableDenied = false;
+    }
+
     private void doRegisterApp() {
         hidRegistrationPending = false;
         if (Build.VERSION.SDK_INT >= 31 && getContext().checkSelfPermission(
@@ -903,8 +941,11 @@ public class MouseView extends View {
                         hidHost = null;
                         hidBootProtocol = false;
                         discoverableDenied = false;
-                        hidStatus = "HID登録なし／解除済み";
-                        try { HidKeepAliveService.stop(getContext()); } catch (Exception ignored) {}
+                        hidStatus = "登録が落ちた。再登録中…";
+                        resetHidProxy();
+                        registerAttempts = 0;
+                        new Handler(Looper.getMainLooper())
+                                .postDelayed(MouseView.this::startHidRegisterInternal, 2000);
                     }
                     refreshHidState();
                 }
@@ -982,18 +1023,21 @@ public class MouseView extends View {
             // Keep the app foreground while registered so opening the watch
             // Bluetooth settings to pair does not drop the HID SDP record.
             try { HidKeepAliveService.start(getContext()); Log.i("TicMouseHID", "keepAlive start requested"); } catch (Exception e) { Log.e("TicMouseHID", "keepAlive start failed", e); }
-            boolean accepted = hidDevice.registerApp(sdp, null, null, executor, callback);
+            Log.i("TicMouseHID", "importance=" + currentImportance());
+            BluetoothHidDeviceAppQosSettings qosOut = new BluetoothHidDeviceAppQosSettings(
+                    BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT, 800, 9, 0, 11250, 11250);
+            boolean accepted = hidDevice.registerApp(sdp, null, qosOut, executor, callback);
             Log.i("TicMouseHID", "registerApp accepted=" + accepted + " attempt=" + registerAttempts);
             if (accepted) {
                 registerAttempts = 0;
                 hidRegistrationPending = true;
                 hidStatus = "登録要求OK、結果待ち…";
-            } else if (registerAttempts < 5) {
+            } else if (registerAttempts < 8) {
                 // A stale registration (e.g. left by a previous process after
                 // an update) makes registerApp return false. Clear it and retry.
                 registerAttempts++;
                 hidRegistrationPending = true;
-                hidStatus = "登録を再試行中… (" + registerAttempts + "/5)";
+                hidStatus = "登録を再試行中… (" + registerAttempts + "/8)";
                 try {
                     boolean un = hidDevice.unregisterApp();
                     Log.i("TicMouseHID", "unregisterApp accepted=" + un);
@@ -1013,10 +1057,10 @@ public class MouseView extends View {
                     } catch (Exception ignored) {}
                     hidDevice = null;
                     new Handler(Looper.getMainLooper())
-                            .postDelayed(this::startHidRegisterInternal, 1500);
+                            .postDelayed(this::startHidRegisterInternal, retryDelayMs());
                 } else {
                     new Handler(Looper.getMainLooper())
-                            .postDelayed(this::doRegisterApp, 1500);
+                            .postDelayed(this::doRegisterApp, retryDelayMs());
                 }
             } else {
                 registerAttempts = 0;
