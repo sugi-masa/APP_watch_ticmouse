@@ -126,6 +126,7 @@ public class MouseView extends View {
     private BluetoothDevice hidHost;
     private boolean hidRegistered = false;
     private boolean hidRegistrationPending;
+    private int registerAttempts;
     private boolean shuttingDown;
     private long discoverableUntilMs;
     private boolean discoverableDenied;
@@ -157,6 +158,7 @@ public class MouseView extends View {
     MouseView(Context ctx, MouseView pointerHost) {
         super(ctx);
         this.pointerHost = pointerHost;
+        if (pointerHost == null) ctx.getSharedPreferences("ticmouse", Context.MODE_PRIVATE).edit().remove("connected_pc_name").apply();
         vibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
     }
 
@@ -811,6 +813,7 @@ public class MouseView extends View {
     }
 
     private void startHidRegister() {
+        registerAttempts = 0;
         if (hidDevice != null) {
             doRegisterApp();
             return;
@@ -975,9 +978,26 @@ public class MouseView extends View {
             // Bluetooth settings to pair does not drop the HID SDP record.
             try { HidKeepAliveService.start(getContext()); Log.i("TicMouseHID", "keepAlive start requested"); } catch (Exception e) { Log.e("TicMouseHID", "keepAlive start failed", e); }
             boolean accepted = hidDevice.registerApp(sdp, null, null, executor, callback);
-            Log.i("TicMouseHID", "registerApp accepted=" + accepted);
-            hidRegistrationPending = accepted;
-            hidStatus = accepted ? "登録要求OK、結果待ち…" : "登録要求が拒否された";
+            Log.i("TicMouseHID", "registerApp accepted=" + accepted + " attempt=" + registerAttempts);
+            if (accepted) {
+                registerAttempts = 0;
+                hidRegistrationPending = true;
+                hidStatus = "登録要求OK、結果待ち…";
+            } else if (registerAttempts < 3) {
+                // A stale registration (e.g. left by a previous process after
+                // an update) makes registerApp return false. Clear it and retry.
+                registerAttempts++;
+                hidRegistrationPending = true;
+                hidStatus = "登録を再試行中… (" + registerAttempts + "/3)";
+                try { hidDevice.unregisterApp(); } catch (Exception ignored) {}
+                postDelayed(this::doRegisterApp, 1000);
+            } else {
+                registerAttempts = 0;
+                hidRegistrationPending = false;
+                pendingTarget = null;
+                pendingPairing = false;
+                hidStatus = "登録要求が拒否された。時計の再起動を試してね";
+            }
         } catch (SecurityException ex) {
             hidRegistered = false;
             hidStatus = "Bluetooth権限が取り消されました";

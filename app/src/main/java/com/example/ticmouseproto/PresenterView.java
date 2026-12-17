@@ -159,6 +159,11 @@ final class PresenterView extends FrameLayout {
         while (pcs.getChildCount() > 1) pcs.removeViewAt(1);
         List<BluetoothDevice> list = hid.bondedPcs();
         BluetoothDevice host = hid.hidHostDevice();
+        TextView header = label(pcs, host == null ? "現在: 未接続"
+                : "現在: " + MouseView.deviceName(host) + " と接続中", .12f, .16f, .88f, .30f);
+        header.setTextSize(13);
+        TextView status = label(pcs, hid.getHidStatus(), .12f, .70f, .88f, .83f);
+        status.setTextSize(12);
         if (list.isEmpty()) {
             label(pcs, "ペアリング済みPCなし", .12f, .34f, .88f, .52f);
         }
@@ -167,7 +172,7 @@ final class PresenterView extends FrameLayout {
             BluetoothDevice pc = list.get(i);
             boolean connected = pc.equals(host);
             float top = .32f + i * .17f;
-            button(pcs, (connected ? "● " : "") + MouseView.deviceName(pc), 14,
+            button(pcs, (connected ? "●接続中 " : "") + MouseView.deviceName(pc), 14,
                     connected ? ACCENT : SURFACE, connected ? INK : TEXT,
                     .14f, top, .86f, top + .15f, () -> hid.connectToPc(pc));
         }
