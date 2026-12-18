@@ -1,4 +1,32 @@
-# TicMouse 0.9.12 の HID 登録と接続確認
+# TicMouse 0.9.12 で HID 登録拒否をどう解決したか
+
+**時計の Bluetooth を完全に停止してから再開し、アプリは登録成功の通知を待つように変更しました。** これで、同じ時計で再インストールを繰り返さずに停止・再登録でき、Windows でカーソルが動きました。
+
+接続する人は [使い方](#使い方)、再発時は [ログの取得](#ログの取得) から確認できます。
+
+## 何が起きていたか
+
+Windows が時計の HID サービスを検出していても、時計内で TicMouse が操作できる状態とは限りません。今回の検証では、次の3段階を分けて確認しました。
+
+| 段階 | 確認すること | 今回の対処 |
+|---|---|---|
+| 時計の Bluetooth 内部 | 登録済みと解除処理中の警告が同時に続くか | 時計の Bluetooth を完全に停止して再開。スマホや PC のペアリングは維持 |
+| TicMouse の HID 登録 | 同じ試行の `onAppStatusChanged` に成功通知が来るか | `registerApp()` が false でも即解除せず、最大2.5秒待つ。成功したら再試行を取り消す |
+| Windows への接続 | 選んだ PC の HID 接続が成立して入力が届くか | PC 名と接続状態を表示。切断が進まなければ5秒後に1回再要求し、切断を確認してから次の PC に接続 |
+
+## 修正の決め手となった実機ログ
+
+時計の Bluetooth 再起動後、0.9.11 で観測した1回の登録処理と、0.9.12 の初回処理を比較しました。時刻はそれぞれの `registerApp` の戻りを基準にしています。
+
+| 経過 | 0.9.11 | 0.9.12 |
+|---|---|---|
+| 0 ms | `registerApp accepted=false` | `registerApp accepted=false` |
+| 4 ms | `unregisterApp accepted=true`。すでに解除を要求 | `appStatus registered=true`。登録を維持 |
+| 34 ms | `appStatus registered=true`。解除要求の後に成功通知が到着 | PC 接続待ちを継続 |
+
+旧版は成功通知を受けても、予約済みの再試行が走っていました。修正版の [HidRegistration](../app/src/main/java/com/example/ticmouseproto/HidRegistration.java) は試行ごとに番号を付け、[HidSession](../app/src/main/java/com/example/ticmouseproto/HidSession.java) は現在の試行の通知だけを処理します。初めに時計側で解除が停滞した直接の原因までは特定できていません。
+
+今回のアプリ入れ替えは **旧 APK と新 APK の署名が異なったため** です。通常の接続や復旧でアンインストールする必要はありません。
 
 [0.9.11 までの記録](ticmouse-hid-registration-issue.md)には TicWatch Pro 5 Enduro でポインターが動いた実績と、その後の登録拒否が残っています。0.9.12 は同じアプリ ID と Classic HID の記述子を使います。以下は実機での切り分け結果です。
 
