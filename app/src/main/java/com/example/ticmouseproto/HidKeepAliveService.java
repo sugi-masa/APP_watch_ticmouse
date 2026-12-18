@@ -8,7 +8,6 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -24,18 +23,9 @@ public class HidKeepAliveService extends Service {
     private static final String CHANNEL_ID = "hid_keepalive";
     private static final int NOTIFICATION_ID = 1;
 
-    static void start(Context context) {
-        Log.i("TicMouseHID", "service start() called");
-        Intent intent = new Intent(context, HidKeepAliveService.class);
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
-        }
-    }
-
-    static void stop(Context context) {
-        context.stopService(new Intent(context, HidKeepAliveService.class));
+    static void start(Context context, int token) {
+        context.startForegroundService(new Intent(context, HidKeepAliveService.class)
+                .putExtra("token", token));
     }
 
     @Override
@@ -43,7 +33,7 @@ public class HidKeepAliveService extends Service {
         super.onCreate();
         Log.i("TicMouseHID", "service onCreate");
         NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null && Build.VERSION.SDK_INT >= 26) {
+        if (manager != null) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID, "HID接続", NotificationManager.IMPORTANCE_LOW);
             channel.setShowBadge(false);
@@ -54,28 +44,37 @@ public class HidKeepAliveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.i("TicMouseHID", "service onStartCommand");
-        Intent openApp = new Intent(this, MainActivity.class);
+        HidSession session = HidSession.get(this);
+        int token = intent == null ? -1 : intent.getIntExtra("token", -1);
+        Intent openApp = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 this, 0, openApp,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID);
         Notification notification = builder
-                .setContentTitle("TicMouse HID登録中")
-                .setContentText("PCとのペアリング中はこのままにしてください")
+                .setContentTitle("TicMouse")
+                .setContentText("HID動作中。タップで操作画面を開きます")
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
                 .build();
-        if (Build.VERSION.SDK_INT >= 29) {
+        try {
             startForeground(NOTIFICATION_ID, notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+            Log.i(HidSession.TAG, "foreground ready token=" + token);
+            if (session.starting(token)) session.foreground(this, token);
+            else stopSelf(startId);
+        } catch (IllegalStateException | SecurityException e) {
+            Log.e(HidSession.TAG, "foreground failed", e);
+            if (session.starting(token)) session.stop("サービス起動不可");
+            stopSelf(startId);
         }
-        Log.i("TicMouseHID", "service startForeground done");
-        return START_STICKY;
+        return START_NOT_STICKY;
+    }
+
+    @Override public void onDestroy() {
+        HidSession.get(this).serviceDestroyed(this);
+        super.onDestroy();
     }
 
     @Override

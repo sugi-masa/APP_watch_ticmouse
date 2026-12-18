@@ -1,24 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.example.ticmouseproto"
-    android:versionCode="32"
-    android:versionName="0.9.11">
-
-    <!-- injected for hand-rolled build: Gradle normally supplies these -->
-    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="33" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature android:name="android.hardware.type.watch" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
 
     <application
+        android:name=".TicMouseApp"
         android:allowBackup="false"
         android:label="TicMouse Proto"
         android:theme="@style/AppTheme">
@@ -46,6 +41,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTop"
             android:enableOnBackInvokedCallback="true"
             android:exported="true">
             <intent-filter>

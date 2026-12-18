@@ -11,8 +11,9 @@ import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
-public class MainActivity extends Activity {
-    private MouseView mouseView;
+public class MainActivity extends Activity implements HidSession.Ui {
+    private static final int REQ_BT_CONNECT = 42;
+    private HidSession hid;
     private PresenterView presenterView;
     private OnBackInvokedCallback backCallback;
 
@@ -20,9 +21,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        mouseView = new MouseView(this);
-        presenterView = new PresenterView(this, mouseView);
-        mouseView.setHidStateListener(presenterView::refreshConnection);
+        hid = HidSession.get(this);
+        presenterView = new PresenterView(this, hid);
         setContentView(presenterView);
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = this::onBackPressed;
@@ -45,21 +45,41 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (Build.VERSION.SDK_INT >= 31 && requestCode == MouseView.REQ_BT_CONNECT && mouseView != null) {
+        if (Build.VERSION.SDK_INT >= 31 && requestCode == REQ_BT_CONNECT && hid != null) {
             boolean granted = checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-                    == PackageManager.PERMISSION_GRANTED
-                    && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
                     == PackageManager.PERMISSION_GRANTED;
-            mouseView.onBluetoothPermissionResult(granted);
+            hid.onBluetoothPermissionResult(granted);
         }
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == MouseView.REQ_BT_DISCOVERABLE && mouseView != null) {
-            mouseView.onDiscoverableResult(resultCode);
+    @Override public void requestBluetooth() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.POST_NOTIFICATIONS}, REQ_BT_CONNECT);
+        } else if (Build.VERSION.SDK_INT >= 31) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, REQ_BT_CONNECT);
         }
+    }
+
+    @Override public void showBluetoothSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            android.widget.Toast.makeText(this, "設定 → 接続 → Bluetoothを開いてください",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override public void refresh() { presenterView.refreshConnection(); }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        hid.attach(this);
+    }
+
+    @Override protected void onPause() {
+        hid.detach(this);
+        super.onPause();
     }
 
     @Override
@@ -67,7 +87,6 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
-        if (mouseView != null) mouseView.shutdown();
         super.onDestroy();
     }
 }

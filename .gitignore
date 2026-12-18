@@ -8,5 +8,6 @@
 *.apk
 *.keystore
 captures/
+tools/TicWatch-Logs/
 .externalNativeBuild/
 .cxx/

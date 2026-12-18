@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
@@ -19,6 +20,8 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.List;
@@ -39,17 +42,21 @@ final class PresenterView extends FrameLayout {
     private static final int F5 = 0x3e, LEFT_SHIFT = 0x02, B = 0x05, ESCAPE = 0x29;
     private static final int LEFT_CONTROL = 0x01, A = 0x04, L = 0x0f;
 
-    private final MouseView hid;
+    private final HidSession hid;
     private final SharedPreferences preferences;
     private final Panel home, settings, actions, pointerOptions, confirm, pcs;
     private final Button mode, pptTools, start, blank, end, laser, arrow, disconnectOrPair;
     private final TrackpadView pad;
     private final TextView connectionDetail;
+    private final TextView pcStatus;
+    private final Button pairPc;
+    private final ScrollView pcScroll;
+    private final LinearLayout pcRows;
     private Panel current;
     private boolean presentation;
     private float rotaryRemainder;
 
-    PresenterView(Context context, MouseView hid) {
+    PresenterView(Context context, HidSession hid) {
         super(context);
         this.hid = hid;
         preferences = context.getSharedPreferences("ticmouse", Context.MODE_PRIVATE);
@@ -91,18 +98,31 @@ final class PresenterView extends FrameLayout {
         home.addView(gear, new Position(.375f, .70f, .625f, .95f));
 
         backButton(settings, home);
-        connectionDetail = label(settings, "", .12f, .285f, .88f, .50f);
+        connectionDetail = label(settings, "", .10f, .245f, .90f, .465f);
         connectionDetail.setTextSize(13);
         connectionDetail.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
-        mode = button(settings, "", 15, SURFACE, TEXT, .13f, .50f, .49f, .69f, this::changeMode);
+        mode = button(settings, "", 15, SURFACE, TEXT, .11f, .475f, .49f, .675f, this::changeMode);
         disconnectOrPair = button(settings, "HID接続", 15, ACCENT, INK,
-                .51f, .50f, .87f, .69f, hid::onHidButton);
-        button(settings, "PC切替", 15, SURFACE, TEXT, .13f, .71f, .49f, .90f,
+                .51f, .475f, .89f, .675f, hid::onHidButton);
+        button(settings, "PC切替", 14, SURFACE, TEXT, .17f, .695f, .49f, .88f,
                 () -> { refreshPcList(); show(pcs); });
-        pptTools = button(settings, "PPT操作", 15, SURFACE, TEXT, .51f, .71f, .87f, .90f,
+        pptTools = button(settings, "PPT操作", 14, SURFACE, TEXT, .51f, .695f, .83f, .88f,
                 () -> show(actions));
 
         backButton(pcs, settings);
+        pcStatus = label(pcs, "", .10f, .245f, .90f, .445f);
+        pcStatus.setTextSize(12);
+        pcStatus.setMaxLines(2);
+        pcStatus.setEllipsize(TextUtils.TruncateAt.END);
+        pcScroll = new ScrollView(context);
+        pcRows = new LinearLayout(context);
+        pcRows.setGravity(Gravity.CENTER);
+        pcRows.setOrientation(LinearLayout.VERTICAL);
+        pcScroll.addView(pcRows);
+        pcScroll.setFillViewport(true);
+        pcs.addView(pcScroll, new Position(.11f, .455f, .89f, .70f));
+        pairPc = button(pcs, "＋ PC追加", 14, ACCENT, INK,
+                .235f, .715f, .765f, .90f, hid::openPairingSettings);
 
         backButton(actions, settings);
         start = button(actions, "現在から\n開始", 14, ACCENT, INK, .13f, .325f, .49f, .575f,
@@ -132,13 +152,14 @@ final class PresenterView extends FrameLayout {
         boolean connected = hid.hasHidHost();
         pad.updateMode(presentation, connected);
         if (!connected) rotaryRemainder = 0;
-        mode.setText(presentation ? "モード\nPPT" : "モード\nマウス");
+        mode.setText(presentation ? "PPT" : "マウス");
         mode.setContentDescription(presentation ? "PPTモード。押してマウスモードに変更" :
                 "マウスモード。押してPPTモードに変更");
         pptTools.setEnabled(presentation);
-        connectionDetail.setText(hid.getHidStatus());
-        disconnectOrPair.setText(connected ? "HID切断" : "HID接続");
-        disconnectOrPair.setEnabled(!hid.isHidBusy());
+        connectionDetail.setText(displayStatus());
+        disconnectOrPair.setText(hid.disconnecting() ? "切断中" :
+                connected ? "HID切断" : hid.active() ? "HID停止" : "HID接続");
+        disconnectOrPair.setEnabled(!hid.disconnecting() && (hid.active() || !hid.isHidBusy()));
         start.setEnabled(connected);
         blank.setEnabled(connected);
         end.setEnabled(connected);
@@ -154,35 +175,54 @@ final class PresenterView extends FrameLayout {
         refreshConnection();
     }
 
+    private String displayStatus() {
+        String message = hid.getHidStatus();
+        if (hid.hasHidHost() && message.endsWith("\nHID接続済み")) {
+            CharSequence name = TextUtils.ellipsize(HidSession.deviceName(hid.hidHostDevice()),
+                    connectionDetail.getPaint(), getWidth() * .76f, TextUtils.TruncateAt.END);
+            if (getWidth() > 0) return name + "\nHID接続済み";
+        }
+        return message;
+    }
+
     private void refreshPcList() {
-        // Keep only the back button (first child), rebuild PC rows.
-        while (pcs.getChildCount() > 1) pcs.removeViewAt(1);
+        pcRows.removeAllViews();
         List<BluetoothDevice> list = hid.bondedPcs();
         BluetoothDevice host = hid.hidHostDevice();
-        TextView header = label(pcs, host == null ? "現在: 未接続"
-                : "現在: " + MouseView.deviceName(host) + " と接続中", .12f, .16f, .88f, .30f);
-        header.setTextSize(13);
-        TextView status = label(pcs, hid.getHidStatus(), .12f, .70f, .88f, .83f);
-        status.setTextSize(12);
+        pcStatus.setText(displayStatus());
+        pairPc.setEnabled(!hid.isHidBusy());
         if (list.isEmpty()) {
-            label(pcs, "ペアリング済みPCなし", .12f, .34f, .88f, .52f);
+            TextView empty = new TextView(getContext());
+            empty.setText("登録済みPCなし");
+            empty.setTextColor(MUTED);
+            empty.setTextSize(13);
+            pcRows.addView(empty);
         }
-        int rows = Math.min(list.size(), 3);
-        for (int i = 0; i < rows; i++) {
-            BluetoothDevice pc = list.get(i);
+        for (BluetoothDevice pc : list) {
             boolean connected = pc.equals(host);
-            float top = .32f + i * .17f;
-            button(pcs, (connected ? "●接続中 " : "") + MouseView.deviceName(pc), 14,
+            Button row = makeButton((connected ? "● " : "") + HidSession.deviceName(pc), 14,
                     connected ? ACCENT : SURFACE, connected ? INK : TEXT,
-                    .14f, top, .86f, top + .15f, () -> hid.connectToPc(pc));
+                    () -> hid.connectToPc(pc));
+            row.setSingleLine(true);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setEnabled(!hid.isHidBusy());
+            row.setContentDescription(HidSession.deviceName(pc) + (connected ? " を切断" : " に接続"));
+            int dp = Math.round(getResources().getDisplayMetrics().density * 42);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp);
+            params.setMargins(0, dp / 24, 0, dp / 24);
+            pcRows.addView(row, params);
         }
-        button(pcs, "＋ 新しいPCとペアリング", 13, SURFACE, TEXT,
-                .14f, .84f, .86f, .97f, hid::openPairingSettings);
     }
 
     boolean handleRotary(MotionEvent event) {
-        if (current != home || event.getActionMasked() != MotionEvent.ACTION_SCROLL
+        if (event.getActionMasked() != MotionEvent.ACTION_SCROLL
                 || !event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) return false;
+        if (current == pcs) {
+            pcScroll.smoothScrollBy(0, Math.round(-event.getAxisValue(MotionEvent.AXIS_SCROLL)
+                    * pcScroll.getHeight()));
+            return true;
+        }
+        if (current != home) return false;
         if (hid.hasHidHost()) {
             for (int i = 0; i < event.getHistorySize(); i++) {
                 rotaryRemainder += event.getHistoricalAxisValue(MotionEvent.AXIS_SCROLL, i);
@@ -233,7 +273,7 @@ final class PresenterView extends FrameLayout {
     }
 
     private void backButton(Panel panel, Panel target) {
-        button(panel, "‹  戻る", 15, SURFACE, TEXT, .25f, .06f, .75f, .31f, () -> show(target));
+        button(panel, "‹  戻る", 15, SURFACE, TEXT, .27f, .055f, .73f, .24f, () -> show(target));
     }
 
     private TextView label(Panel panel, String text, float left, float top, float right, float bottom) {
@@ -249,6 +289,12 @@ final class PresenterView extends FrameLayout {
 
     private Button button(Panel panel, String text, int textSize, int color, int ink,
                           float left, float top, float right, float bottom, Runnable click) {
+        Button button = makeButton(text, textSize, color, ink, click);
+        panel.addView(button, new Position(left, top, right, bottom));
+        return button;
+    }
+
+    private Button makeButton(String text, int textSize, int color, int ink, Runnable click) {
         Button button = new Button(getContext());
         button.setText(text);
         button.setTextSize(textSize);
@@ -270,7 +316,6 @@ final class PresenterView extends FrameLayout {
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(45, 251, 253, 255)),
                 shape, null));
         button.setOnClickListener(view -> click.run());
-        panel.addView(button, new Position(left, top, right, bottom));
         return button;
     }
 
