@@ -14,7 +14,6 @@ import android.window.OnBackInvokedDispatcher;
 public class MainActivity extends Activity {
     private MouseView mouseView;
     private PresenterView presenterView;
-    private Integer discoverableResult;
     private OnBackInvokedCallback backCallback;
 
     @Override
@@ -59,19 +58,7 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == MouseView.REQ_BT_DISCOVERABLE && mouseView != null) {
-            discoverableResult = resultCode;
-        }
-    }
-
-    @Override
-    protected void onPostResume() {
-        super.onPostResume();
-        // Wear OS can unregister the HID app while its system dialog is in front.
-        if (discoverableResult != null) {
-            mouseView.onDiscoverableResult(discoverableResult);
-            discoverableResult = null;
-        } else {
-            mouseView.restoreConnectedHost();
+            mouseView.onDiscoverableResult(resultCode);
         }
     }
 
