@@ -28,7 +28,7 @@ final class TrackpadView extends View {
     private static final int RIGHT_ACTION = View.generateViewId();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Controls controls;
-    private final int touchSlop, doubleTapSlop;
+    private final int touchSlop;
     private final float gain;
 
     private final Shader face = new RadialGradient(0, -42, 218, 0xff142533, 0xff03080f, Shader.TileMode.CLAMP);
@@ -42,8 +42,8 @@ final class TrackpadView extends View {
     private boolean presentation, connected;
     private int pointerId = -1;
     private boolean dragging;
-    private long downAt, previousTap = -1;
-    private float startX, startY, lastX, lastY, tapX, tapY, xRemainder, yRemainder;
+    private long downAt;
+    private float startX, startY, lastX, lastY, xRemainder, yRemainder;
 
     TrackpadView(Context context, Controls controls) {
         super(context);
@@ -72,7 +72,6 @@ final class TrackpadView extends View {
         }
         ViewConfiguration configuration = ViewConfiguration.get(context);
         touchSlop = configuration.getScaledTouchSlop();
-        doubleTapSlop = configuration.getScaledDoubleTapSlop();
         gain = 1.6f / getResources().getDisplayMetrics().density;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription("マウスパッド。指を滑らせてポインターを移動");
@@ -87,7 +86,6 @@ final class TrackpadView extends View {
 
     void reset() {
         finishTouch();
-        previousTap = -1;
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -208,9 +206,10 @@ final class TrackpadView extends View {
                 if (pointerId != -1) {
                     updatePosition(event.getX(), event.getY());
                     if (!dragging && event.getEventTime() - downAt < ViewConfiguration.getLongPressTimeout()) {
-                        registerTap(event.getEventTime());
+                        // Single tap clicks immediately; two quick taps reach the
+                        // host as two clicks, which the OS reads as a double click.
+                        controls.activate(startX < cx);
                     } else {
-                        previousTap = -1;
                     }
                 }
                 finishTouch();
@@ -229,7 +228,6 @@ final class TrackpadView extends View {
         if (!dragging) {
             if (Math.hypot(x - startX, y - startY) <= touchSlop) return;
             dragging = true;
-            previousTap = -1;
         }
         xRemainder += (x - lastX) * gain;
         yRemainder += (y - lastY) * gain;
@@ -241,19 +239,6 @@ final class TrackpadView extends View {
         yRemainder -= dy;
         if (dx != 0 || dy != 0) controls.move(dx, dy);
         invalidate();
-    }
-
-    private void registerTap(long when) {
-        boolean left = startX < cx;
-        if (previousTap >= 0 && downAt - previousTap <= ViewConfiguration.getDoubleTapTimeout()
-                && left == (tapX < cx) && Math.hypot(startX - tapX, startY - tapY) <= doubleTapSlop) {
-            previousTap = -1;
-            controls.activate(left);
-        } else {
-            previousTap = when;
-            tapX = startX;
-            tapY = startY;
-        }
     }
 
     private void finishTouch() {
