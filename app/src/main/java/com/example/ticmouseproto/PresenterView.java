@@ -108,6 +108,9 @@ final class PresenterView extends FrameLayout {
                 () -> { refreshPcList(); show(pcs); });
         pptTools = button(settings, "PPT操作", 14, SURFACE, TEXT, .51f, .695f, .83f, .88f,
                 () -> show(actions));
+        TextView version = label(settings, versionName(context), .30f, .885f, .70f, .975f);
+        version.setTextSize(10);
+        version.setTextColor(MUTED);
 
         backButton(pcs, settings);
         pcStatus = label(pcs, "", .10f, .245f, .90f, .445f);
@@ -358,6 +361,15 @@ final class PresenterView extends FrameLayout {
                 child.layout(x + Math.round(p.left * size), y + Math.round(p.top * size),
                         x + Math.round(p.right * size), y + Math.round(p.bottom * size));
             }
+        }
+    }
+
+    private static String versionName(Context context) {
+        try {
+            return "TicMouse v" + context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "TicMouse";
         }
     }
 }
