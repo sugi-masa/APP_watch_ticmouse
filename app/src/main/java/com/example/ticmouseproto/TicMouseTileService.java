@@ -227,8 +227,8 @@ public class TicMouseTileService extends TileService {
                         .setSize(DimensionBuilders.sp(sizeSp))
                         .setColor(ColorBuilders.argb(argb));
         if (bold) {
-            style.setWeight(new LayoutElementBuilders.FontWeightProp.Builder(
-                    LayoutElementBuilders.FONT_WEIGHT_BOLD).build());
+            style.setWeight(new LayoutElementBuilders.FontWeightProp.Builder()
+                    .setValue(LayoutElementBuilders.FONT_WEIGHT_BOLD).build());
         }
         return new LayoutElementBuilders.Text.Builder()
                 .setText(value)
