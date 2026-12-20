@@ -396,9 +396,11 @@ class HidSession {
             String name = deviceName(device);
             hidStatus = name + "\nHID接続済み";
             prefs.edit().putString("last_pc_address", device.getAddress())
-                    .putString("last_pc_name", name).apply();
+                    .putString("last_pc_name", name)
+                    .putString("connected_pc_name", name).apply();
         } else {
             hidStatus = "HID登録済み\nPC未接続";
+            prefs.edit().remove("connected_pc_name").apply();
         }
         try {
             androidx.wear.tiles.TileService.getUpdater(context).requestUpdate(TicMouseTileService.class);

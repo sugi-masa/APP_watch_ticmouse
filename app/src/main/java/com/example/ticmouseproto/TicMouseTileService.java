@@ -42,7 +42,8 @@ public class TicMouseTileService extends TileService {
             RequestBuilders.TileRequest request) {
         SharedPreferences prefs = getSharedPreferences("ticmouse", Context.MODE_PRIVATE);
         android.bluetooth.BluetoothDevice host = HidSession.get(this).hidHostDevice();
-        String connected = host == null ? null : HidSession.deviceName(host);
+        String connected = host == null ? prefs.getString("connected_pc_name", null)
+                : HidSession.deviceName(host);
         String last = prefs.getString("last_pc_name", null);
         boolean isConnected = connected != null;
         String status = isConnected ? connected + " と接続中"

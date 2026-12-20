@@ -10,8 +10,8 @@ android {
         applicationId "com.example.ticmouseproto"
         minSdk 30
         targetSdk 33
-        versionCode 34
-        versionName "0.9.13"
+        versionCode 35
+        versionName "0.9.14"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
